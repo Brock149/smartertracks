@@ -57,14 +57,19 @@ export default function DuplicateToolModal({
   const [loadingTools, setLoadingTools] = useState(true)
   const [selected, setSelected] = useState<SourceTool | null>(null)
   const [previewImage, setPreviewImage] = useState<string | null>(null)
-  const [previewLocation, setPreviewLocation] = useState<string | null>(null)
-  const [quantity, setQuantity] = useState(1)
+  const [locationInput, setLocationInput] = useState('')
+  const [editingLocation, setEditingLocation] = useState(false)
+  const [quantityInput, setQuantityInput] = useState('1')
+  const [existingNumbers, setExistingNumbers] = useState<string[]>([])
+  const [numbersToolId, setNumbersToolId] = useState<string | null>(null)
   const [rows, setRows] = useState<CopyRow[]>([])
   const [preparing, setPreparing] = useState(false)
   const [creating, setCreating] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const [bulkKey, setBulkKey] = useState(0)
   const sourceIdRef = useRef<string | null>(null)
+
+  const parsedQuantity = /^\d+$/.test(quantityInput) ? parseInt(quantityInput, 10) : null
+  const quantityValid = parsedQuantity !== null && parsedQuantity >= 1 && parsedQuantity <= 200
 
   useEffect(() => {
     let cancelled = false
@@ -94,7 +99,10 @@ export default function DuplicateToolModal({
     if (!selected) {
       setRows([])
       setPreviewImage(null)
-      setPreviewLocation(null)
+      setLocationInput('')
+      setEditingLocation(false)
+      setExistingNumbers([])
+      setNumbersToolId(null)
       return
     }
 
@@ -102,6 +110,7 @@ export default function DuplicateToolModal({
     const tool = selected
     async function loadPreview() {
       setPreparing(true)
+      setNumbersToolId(null)
       const base = duplicateNumberBase(tool.name)
       const [images, locationRes, numberRes] = await Promise.all([
         fetchToolImages(tool.id),
@@ -122,23 +131,10 @@ export default function DuplicateToolModal({
 
       const image = images[0]
       setPreviewImage(image?.thumb_url || image?.image_url || tool.photo_url || null)
-      setPreviewLocation(locationRes.data?.[0]?.location || null)
-
-      const numbers = buildDuplicateNumbers(
-        base,
-        (numberRes.data || []).map((row) => String(row.number)),
-        quantity
-      )
-      const keepOwners = sourceIdRef.current === tool.id
-      sourceIdRef.current = tool.id
-      setRows((prev) => numbers.map((number, index) => {
-        const previous = keepOwners ? prev[index] : undefined
-        return {
-          number,
-          ownerId: previous ? previous.ownerId : defaultOwnerId,
-          selected: previous ? previous.selected : false,
-        }
-      }))
+      setLocationInput(locationRes.data?.[0]?.location || '')
+      setEditingLocation(false)
+      setExistingNumbers((numberRes.data || []).map((row) => String(row.number)))
+      setNumbersToolId(tool.id)
       setPreparing(false)
     }
 
@@ -146,7 +142,31 @@ export default function DuplicateToolModal({
     return () => {
       cancelled = true
     }
-  }, [selected, quantity, defaultOwnerId])
+  }, [selected])
+
+  useEffect(() => {
+    if (!selected || numbersToolId !== selected.id) {
+      setRows([])
+      return
+    }
+    if (!quantityValid || parsedQuantity === null) return
+
+    const numbers = buildDuplicateNumbers(
+      duplicateNumberBase(selected.name),
+      existingNumbers,
+      parsedQuantity
+    )
+    const keepOwners = sourceIdRef.current === selected.id
+    sourceIdRef.current = selected.id
+    setRows((prev) => numbers.map((number, index) => {
+      const previous = keepOwners ? prev[index] : undefined
+      return {
+        number,
+        ownerId: previous ? previous.ownerId : defaultOwnerId,
+        selected: previous ? previous.selected : false,
+      }
+    }))
+  }, [selected, numbersToolId, existingNumbers, parsedQuantity, quantityValid, defaultOwnerId])
 
   const term = toolQuery.trim().toLowerCase()
   const filteredTools = sourceTools.filter((tool) => {
@@ -155,11 +175,20 @@ export default function DuplicateToolModal({
   }).slice(0, 30)
 
   const allSelected = rows.length > 0 && rows.every((row) => row.selected)
-  const selectedCount = rows.filter((row) => row.selected).length
-  const previewText = rows.map((row) => row.number).join(', ')
+
+  function changeOwner(index: number, ownerId: string | null) {
+    setRows((prev) => {
+      const target = prev[index]
+      if (!target) return prev
+      if (target.selected) {
+        return prev.map((item) => item.selected ? { ...item, ownerId } : item)
+      }
+      return prev.map((item, itemIndex) => itemIndex === index ? { ...item, ownerId } : item)
+    })
+  }
 
   async function handleCreate() {
-    if (!selected || rows.length === 0 || creating) return
+    if (!selected || !quantityValid || rows.length === 0 || creating) return
     setCreating(true)
     setError(null)
     try {
@@ -173,6 +202,7 @@ export default function DuplicateToolModal({
           },
           body: JSON.stringify({
             source_tool_id: selected.id,
+            location: locationInput.trim(),
             copies: rows.map((row) => ({ owner_id: row.ownerId })),
           }),
         }
@@ -184,7 +214,10 @@ export default function DuplicateToolModal({
       onCreated()
       onClose()
     } catch (err: any) {
-      setError(err.message || 'Failed to duplicate tool')
+      const message = err?.message === 'Failed to fetch'
+        ? 'Could not reach the duplicate-tools function. Deploy that function and make sure the browser is online. This is not a permissions error from the database.'
+        : (err.message || 'Failed to duplicate tool')
+      setError(message)
     } finally {
       setCreating(false)
     }
@@ -268,7 +301,39 @@ export default function DuplicateToolModal({
                 {selected.description && (
                   <div className="break-words"><span className="font-medium text-gray-900">Description:</span> {selected.description}</div>
                 )}
-                <div><span className="font-medium text-gray-900">Location:</span> {previewLocation || 'Not set'}</div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="font-medium text-gray-900">Location for these copies:</span>
+                  {editingLocation ? (
+                    <>
+                      <input
+                        type="text"
+                        value={locationInput}
+                        autoFocus
+                        onChange={(e) => setLocationInput(e.target.value)}
+                        placeholder="Warehouse, van, job site..."
+                        className="border rounded-lg px-2 py-1 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
+                      />
+                      <button
+                        type="button"
+                        className="text-sm font-medium text-blue-600 hover:text-blue-800"
+                        onClick={() => setEditingLocation(false)}
+                      >
+                        Done
+                      </button>
+                    </>
+                  ) : (
+                    <>
+                      <span>{locationInput.trim() || 'Not set'}</span>
+                      <button
+                        type="button"
+                        className="text-sm font-medium text-blue-600 hover:text-blue-800"
+                        onClick={() => setEditingLocation(true)}
+                      >
+                        Edit
+                      </button>
+                    </>
+                  )}
+                </div>
               </div>
             </div>
           )}
@@ -277,66 +342,52 @@ export default function DuplicateToolModal({
             <label className="block font-medium mb-2" htmlFor="duplicate-quantity">How many duplicates</label>
             <input
               id="duplicate-quantity"
-              type="number"
-              min={1}
-              max={200}
-              value={quantity}
+              type="text"
+              inputMode="numeric"
+              value={quantityInput}
               onChange={(e) => {
-                const next = parseInt(e.target.value, 10)
-                if (Number.isNaN(next)) return
-                setQuantity(Math.min(200, Math.max(1, next)))
+                const next = e.target.value
+                if (next === '' || /^\d+$/.test(next)) setQuantityInput(next)
               }}
+              placeholder="0"
               className="w-32 border rounded-lg px-3 py-2 focus:outline-none focus:ring-2 focus:ring-blue-500"
             />
-            <p className="text-xs text-gray-500 mt-1">Up to 200 at a time. Each copy gets the next number.</p>
+            <p className="text-xs text-gray-500 mt-1">
+              {parsedQuantity !== null && parsedQuantity > 200
+                ? '200 is the most you can create at once.'
+                : 'Clear the box and type a number, up to 200. Each copy gets the next number.'}
+            </p>
           </div>
 
-          {selected && (
-            <div className="space-y-3">
-              <div>
-                <div className="font-medium mb-1">Preview</div>
-                <p className="text-sm text-gray-700 whitespace-pre-wrap break-words max-h-24 overflow-y-auto">
-                  {preparing ? 'Preparing numbers...' : previewText}
-                </p>
-              </div>
-
-              <div className="flex flex-col md:flex-row md:items-end gap-3">
-                <label className="flex items-center gap-2 text-sm text-gray-700">
+          {selected && quantityValid && (
+            <div className="space-y-2">
+              <p className="text-xs text-gray-500">
+                Check the copies you want to assign together. Change the owner on any checked row and the other checked rows follow.
+              </p>
+              <div className="border rounded-lg">
+                <div className="grid grid-cols-[2.5rem_1fr_1fr] items-center gap-3 px-3 py-2 bg-gray-50 border-b text-xs font-medium uppercase tracking-wide text-gray-500">
                   <input
                     type="checkbox"
                     checked={allSelected}
+                    aria-label="Select all"
                     onChange={(e) => {
                       const checked = e.target.checked
                       setRows((prev) => prev.map((row) => ({ ...row, selected: checked })))
                     }}
                     className="rounded border-gray-300 text-blue-500 focus:ring-blue-500 w-4 h-4"
                   />
-                  Select all
-                </label>
-                <div className="flex-1">
-                  <label className="block text-sm font-medium text-gray-700 mb-1">
-                    Assign selected to{selectedCount > 0 ? ` (${selectedCount})` : ''}
-                  </label>
-                  <UserPicker
-                    key={bulkKey}
-                    users={users}
-                    value={null}
-                    placeholder="Search users..."
-                    onChange={(ownerId) => {
-                      setRows((prev) => prev.map((row) => row.selected ? { ...row, ownerId } : row))
-                      setBulkKey((key) => key + 1)
-                    }}
-                  />
+                  <span>Tool</span>
+                  <span>Owner</span>
                 </div>
-              </div>
-
-              <div className="border rounded-lg divide-y">
-                {rows.map((row, index) => (
-                  <div key={row.number} className="p-3 flex flex-col sm:flex-row sm:items-center gap-3">
-                    <label className="flex items-center gap-2 sm:w-1/2 min-w-0">
+                {preparing ? (
+                  <div className="px-3 py-4 text-sm text-gray-500">Preparing numbers...</div>
+                ) : (
+                  rows.map((row, index) => (
+                    <div key={row.number} className="grid grid-cols-[2.5rem_1fr_1fr] items-center gap-3 px-3 py-2 border-t">
                       <input
                         type="checkbox"
                         checked={row.selected}
+                        aria-label={`Select ${row.number}`}
                         onChange={(e) => {
                           const checked = e.target.checked
                           setRows((prev) => prev.map((item, itemIndex) => (
@@ -346,20 +397,14 @@ export default function DuplicateToolModal({
                         className="rounded border-gray-300 text-blue-500 focus:ring-blue-500 w-4 h-4"
                       />
                       <span className="text-sm font-medium text-gray-900 break-words">{row.number}</span>
-                    </label>
-                    <div className="sm:w-1/2">
                       <UserPicker
                         users={users}
                         value={row.ownerId}
-                        onChange={(ownerId) => {
-                          setRows((prev) => prev.map((item, itemIndex) => (
-                            itemIndex === index ? { ...item, ownerId } : item
-                          )))
-                        }}
+                        onChange={(ownerId) => changeOwner(index, ownerId)}
                       />
                     </div>
-                  </div>
-                ))}
+                  ))
+                )}
               </div>
             </div>
           )}
@@ -384,9 +429,13 @@ export default function DuplicateToolModal({
             type="button"
             className="bg-blue-600 text-white px-5 py-2.5 rounded-lg hover:bg-blue-700 disabled:bg-gray-400 disabled:cursor-not-allowed"
             onClick={handleCreate}
-            disabled={!selected || preparing || creating || rows.length === 0}
+            disabled={!selected || preparing || creating || !quantityValid || rows.length === 0}
           >
-            {creating ? 'Creating...' : `Create ${rows.length} duplicate${rows.length === 1 ? '' : 's'}`}
+            {creating
+              ? 'Creating...'
+              : quantityValid
+                ? `Create ${parsedQuantity} duplicate${parsedQuantity === 1 ? '' : 's'}`
+                : 'Create duplicates'}
           </button>
         </div>
       </div>
