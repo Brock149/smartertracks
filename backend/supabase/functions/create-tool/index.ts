@@ -72,8 +72,9 @@ serve(async (req) => {
       )
     }
 
-    // Get the request body
-    const { number, name, description, photo_url, checklist, estimated_cost, location } = await req.json()
+    // Get the request body. owner_specified lets the admin pick someone other
+    // than the company default; omitted keeps the previous default-owner behavior.
+    const { number, name, description, photo_url, checklist, estimated_cost, location, owner_id, owner_specified } = await req.json()
 
     // Validate required fields
     if (!number || !name) {
@@ -86,6 +87,24 @@ serve(async (req) => {
       )
     }
 
+    const ownerSpecified = owner_specified === true
+    let ownerId: string | null = null
+    if (ownerSpecified) {
+      if (owner_id === null || owner_id === undefined || owner_id === '') {
+        ownerId = null
+      } else if (typeof owner_id === 'string') {
+        ownerId = owner_id
+      } else {
+        return new Response(
+          JSON.stringify({ error: 'Invalid owner' }),
+          {
+            status: 400,
+            headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+          }
+        )
+      }
+    }
+
     // Use the database function to create the tool with checklist
     const { data: toolId, error: toolError } = await supabaseClient
       .rpc('create_tool_with_checklist', {
@@ -95,7 +114,9 @@ serve(async (req) => {
         p_photo_url: photo_url || '',
         p_company_id: userData.company_id,
         p_checklist: checklist || [],
-        p_location: typeof location === 'string' && location.trim() ? location.trim() : null
+        p_location: typeof location === 'string' && location.trim() ? location.trim() : null,
+        p_owner_id: ownerId,
+        p_owner_specified: ownerSpecified,
       })
 
     if (toolError) {

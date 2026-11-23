@@ -10,6 +10,7 @@ export interface CompanyEvent {
   target_id: string | null
   target_label: string | null
   details: string | null
+  payload?: unknown
   created_at: string
 }
 

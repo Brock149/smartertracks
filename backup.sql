@@ -627,10 +627,6 @@ begin
   select coalesce(u.name, 'Someone') into v_actor_name
     from public.users u where u.id = auth.uid();
 
-  -- One activity row is enough. A second tool_transactions row (System -> current
-  -- holder, attribution "Tool deleted") repeated the same deletion and looked
-  -- like a transfer. Creation still writes both an activity event and the real
-  -- initial assignment, because those are two different facts.
   v_notes := '#' || tool_number || ' - ' || tool_name
     || ' deleted by ' || coalesce(v_actor_name, 'Someone');
 
@@ -1223,6 +1219,253 @@ $$;
 
 
 ALTER FUNCTION "public"."join_company_with_code"("p_user_id" "uuid", "p_code" "text") OWNER TO "postgres";
+
+
+CREATE OR REPLACE FUNCTION "public"."list_admin_activity_feed"("p_query" "text" DEFAULT ''::"text", "p_limit" integer DEFAULT 10, "p_offset" integer DEFAULT 0) RETURNS "jsonb"
+    LANGUAGE "plpgsql"
+    SET "search_path" TO 'public'
+    AS $$
+DECLARE
+  v_q text := left(btrim(coalesce(p_query, '')), 100);
+  v_like text;
+  v_limit integer := least(greatest(coalesce(p_limit, 10), 1), 100);
+  v_offset integer := least(greatest(coalesce(p_offset, 0), 0), 100000);
+  v_need integer;
+  v_total bigint;
+  v_rows jsonb;
+BEGIN
+  -- A generic plan cannot see the search text, so it will not use the trigram
+  -- indexes. Force a custom plan for this call only.
+  PERFORM set_config('plan_cache_mode', 'force_custom_plan', true);
+
+  -- ESCAPE '\' so a search for "_" or "%" is literal, not a wildcard.
+  v_like := '%' || replace(replace(replace(lower(v_q), '\', '\\'), '%', '\%'), '_', '\_') || '%';
+  v_need := v_offset + v_limit;
+
+  IF v_q = '' THEN
+    SELECT
+      (SELECT count(*) FROM tool_transactions) +
+      (SELECT count(*) FROM company_events)
+    INTO v_total;
+
+    WITH windowed AS (
+      (
+        SELECT
+          'tx'::text AS kind,
+          tx.id AS item_id,
+          coalesce(tx."timestamp", tx.created_at) AS ts,
+          tx.tool_id,
+          t.number AS tool_number,
+          t.name AS tool_name,
+          fu.name AS from_user_name,
+          tu.name AS to_user_name,
+          tx.location,
+          tx.stored_at,
+          tx.notes,
+          tx.attribution,
+          tx.deleted_from_user_name,
+          tx.deleted_to_user_name,
+          tx.deleted_tool_number,
+          tx.deleted_tool_name,
+          NULL::text AS event_type,
+          NULL::text AS actor_name,
+          NULL::text AS target_label,
+          NULL::text AS details
+        FROM (
+          SELECT *
+          FROM tool_transactions
+          ORDER BY "timestamp" DESC NULLS LAST, id DESC
+          LIMIT v_need
+        ) tx
+        LEFT JOIN tools t ON t.id = tx.tool_id
+        LEFT JOIN users fu ON fu.id = tx.from_user_id
+        LEFT JOIN users tu ON tu.id = tx.to_user_id
+      )
+      UNION ALL
+      (
+        SELECT
+          'event'::text,
+          e.id,
+          e.created_at,
+          NULL::uuid,
+          NULL::text,
+          NULL::text,
+          NULL::text,
+          NULL::text,
+          NULL::text,
+          NULL::text,
+          NULL::text,
+          NULL::text,
+          NULL::text,
+          NULL::text,
+          NULL::text,
+          NULL::text,
+          e.event_type,
+          e.actor_name,
+          e.target_label,
+          e.details
+        FROM (
+          SELECT *
+          FROM company_events
+          ORDER BY created_at DESC, id DESC
+          LIMIT v_need
+        ) e
+      )
+    ),
+    paged AS (
+      SELECT *
+      FROM windowed
+      ORDER BY ts DESC, item_id DESC
+      LIMIT v_limit
+      OFFSET v_offset
+    )
+    SELECT coalesce(
+      jsonb_agg(to_jsonb(feed_row) ORDER BY feed_row.ts DESC, feed_row.item_id DESC),
+      '[]'::jsonb
+    )
+    INTO v_rows
+    FROM paged feed_row;
+
+    RETURN jsonb_build_object('total', coalesce(v_total, 0), 'rows', coalesce(v_rows, '[]'::jsonb));
+  END IF;
+
+  WITH tx_ids AS (
+    SELECT tx.id
+    FROM tool_transactions tx
+    JOIN tools t ON t.id = tx.tool_id
+    WHERE lower(t.name) LIKE v_like ESCAPE '\'
+    UNION
+    SELECT tx.id
+    FROM tool_transactions tx
+    JOIN tools t ON t.id = tx.tool_id
+    WHERE lower(t.number) LIKE v_like ESCAPE '\'
+    UNION
+    SELECT tx.id
+    FROM tool_transactions tx
+    JOIN users u ON u.id = tx.from_user_id
+    WHERE lower(u.name) LIKE v_like ESCAPE '\'
+    UNION
+    SELECT tx.id
+    FROM tool_transactions tx
+    JOIN users u ON u.id = tx.to_user_id
+    WHERE lower(u.name) LIKE v_like ESCAPE '\'
+    UNION
+    SELECT tx.id
+    FROM tool_transactions tx
+    WHERE lower(
+      coalesce(tx.location, '') || ' ' ||
+      coalesce(tx.stored_at, '') || ' ' ||
+      coalesce(tx.notes, '') || ' ' ||
+      coalesce(tx.attribution, '') || ' ' ||
+      coalesce(tx.deleted_from_user_name, '') || ' ' ||
+      coalesce(tx.deleted_to_user_name, '') || ' ' ||
+      coalesce(tx.deleted_tool_number, '') || ' ' ||
+      coalesce(tx.deleted_tool_name, '')
+    ) LIKE v_like ESCAPE '\'
+  ),
+  ev_ids AS (
+    SELECT e.id
+    FROM company_events e
+    WHERE lower(
+      coalesce(e.actor_name, '') || ' ' ||
+      coalesce(e.target_label, '') || ' ' ||
+      coalesce(e.details, '') || ' ' ||
+      coalesce(
+        CASE e.event_type
+          WHEN 'tool_created' THEN 'tool created'
+          WHEN 'tool_deleted' THEN 'tool deleted'
+          WHEN 'user_added' THEN 'user added'
+          WHEN 'user_joined' THEN 'user joined'
+          WHEN 'user_removed' THEN 'user removed'
+          WHEN 'user_left' THEN 'user left'
+          WHEN 'tracker_attached' THEN 'tracker attached'
+          WHEN 'tracker_detached' THEN 'tracker removed'
+          ELSE replace(e.event_type, '_', ' ')
+        END,
+        ''
+      )
+    ) LIKE v_like ESCAPE '\'
+  ),
+  combined AS MATERIALIZED (
+    SELECT
+      'tx'::text AS kind,
+      tx.id AS item_id,
+      coalesce(tx."timestamp", tx.created_at) AS ts,
+      tx.tool_id,
+      t.number AS tool_number,
+      t.name AS tool_name,
+      fu.name AS from_user_name,
+      tu.name AS to_user_name,
+      tx.location,
+      tx.stored_at,
+      tx.notes,
+      tx.attribution,
+      tx.deleted_from_user_name,
+      tx.deleted_to_user_name,
+      tx.deleted_tool_number,
+      tx.deleted_tool_name,
+      NULL::text AS event_type,
+      NULL::text AS actor_name,
+      NULL::text AS target_label,
+      NULL::text AS details
+    FROM tx_ids ids
+    JOIN tool_transactions tx ON tx.id = ids.id
+    LEFT JOIN tools t ON t.id = tx.tool_id
+    LEFT JOIN users fu ON fu.id = tx.from_user_id
+    LEFT JOIN users tu ON tu.id = tx.to_user_id
+    UNION ALL
+    SELECT
+      'event'::text,
+      e.id,
+      e.created_at,
+      NULL::uuid,
+      NULL::text,
+      NULL::text,
+      NULL::text,
+      NULL::text,
+      NULL::text,
+      NULL::text,
+      NULL::text,
+      NULL::text,
+      NULL::text,
+      NULL::text,
+      NULL::text,
+      NULL::text,
+      e.event_type,
+      e.actor_name,
+      e.target_label,
+      e.details
+    FROM ev_ids ids
+    JOIN company_events e ON e.id = ids.id
+  ),
+  stats AS (
+    SELECT count(*)::bigint AS total_count FROM combined
+  ),
+  paged AS (
+    SELECT *
+    FROM combined
+    ORDER BY ts DESC, item_id DESC
+    LIMIT v_limit
+    OFFSET v_offset
+  )
+  SELECT
+    (SELECT total_count FROM stats),
+    coalesce((
+      SELECT jsonb_agg(to_jsonb(feed_row) ORDER BY feed_row.ts DESC, feed_row.item_id DESC)
+      FROM paged feed_row
+    ), '[]'::jsonb)
+  INTO v_total, v_rows;
+
+  RETURN jsonb_build_object('total', coalesce(v_total, 0), 'rows', coalesce(v_rows, '[]'::jsonb));
+END;
+$$;
+
+
+ALTER FUNCTION "public"."list_admin_activity_feed"("p_query" "text", "p_limit" integer, "p_offset" integer) OWNER TO "postgres";
+
+
+COMMENT ON FUNCTION "public"."list_admin_activity_feed"("p_query" "text", "p_limit" integer, "p_offset" integer) IS 'Paged admin activity feed (tool transactions + company events). Searches the full history instead of the newest 1000 rows.';
+
 
 
 CREATE OR REPLACE FUNCTION "public"."list_tool_search_aliases"("p_tool_id" "uuid") RETURNS TABLE("id" "uuid", "alias" "text", "source" "text", "created_at" timestamp with time zone)
@@ -2814,6 +3057,23 @@ COMMENT ON TABLE "public"."app_version_control" IS 'Controls minimum app version
 
 
 
+CREATE TABLE IF NOT EXISTS "public"."checklist_report_updates" (
+    "id" "uuid" DEFAULT "gen_random_uuid"() NOT NULL,
+    "report_id" "uuid" NOT NULL,
+    "company_id" "uuid" NOT NULL,
+    "resolution_status" "text" NOT NULL,
+    "notes" "text",
+    "actor_id" "uuid",
+    "actor_name" "text",
+    "created_at" timestamp with time zone DEFAULT "now"() NOT NULL,
+    CONSTRAINT "checklist_report_updates_resolution_status_check" CHECK (("resolution_status" = ANY (ARRAY['no_change'::"text", 'in_progress'::"text", 'resolved'::"text"]))),
+    CONSTRAINT "ck_checklist_report_updates_company_active" CHECK ("public"."is_company_active"("company_id"))
+);
+
+
+ALTER TABLE "public"."checklist_report_updates" OWNER TO "postgres";
+
+
 CREATE TABLE IF NOT EXISTS "public"."checklist_reports" (
     "id" "uuid" DEFAULT "gen_random_uuid"() NOT NULL,
     "transaction_id" "uuid" NOT NULL,
@@ -2823,6 +3083,15 @@ CREATE TABLE IF NOT EXISTS "public"."checklist_reports" (
     "created_at" timestamp with time zone DEFAULT CURRENT_TIMESTAMP,
     "deleted_user_name" "text",
     "company_id" "uuid" NOT NULL,
+    "resolution_status" "text" DEFAULT 'no_change'::"text" NOT NULL,
+    "resolution_notes" "text",
+    "resolution_updated_at" timestamp with time zone,
+    "resolution_updated_by" "uuid",
+    "resolution_updated_by_name" "text",
+    "resolved_at" timestamp with time zone,
+    "resolved_by" "uuid",
+    "resolved_by_name" "text",
+    CONSTRAINT "checklist_reports_resolution_status_check" CHECK (("resolution_status" = ANY (ARRAY['no_change'::"text", 'in_progress'::"text", 'resolved'::"text"]))),
     CONSTRAINT "checklist_reports_status_check" CHECK (("status" = ANY (ARRAY['Damaged/Needs Repair'::"text", 'Needs Replacement/Resupply'::"text"]))),
     CONSTRAINT "ck_reports_company_active" CHECK ("public"."is_company_active"("company_id"))
 );
@@ -3319,6 +3588,11 @@ ALTER TABLE ONLY "public"."app_version_control"
 
 
 
+ALTER TABLE ONLY "public"."checklist_report_updates"
+    ADD CONSTRAINT "checklist_report_updates_pkey" PRIMARY KEY ("id");
+
+
+
 ALTER TABLE ONLY "public"."checklist_reports"
     ADD CONSTRAINT "checklist_reports_pkey" PRIMARY KEY ("id");
 
@@ -3478,7 +3752,19 @@ CREATE INDEX "company_events_company_created_idx" ON "public"."company_events" U
 
 
 
+CREATE INDEX "idx_checklist_report_updates_company_created" ON "public"."checklist_report_updates" USING "btree" ("company_id", "created_at" DESC);
+
+
+
+CREATE INDEX "idx_checklist_report_updates_report_created" ON "public"."checklist_report_updates" USING "btree" ("report_id", "created_at" DESC);
+
+
+
 CREATE INDEX "idx_checklist_reports_checklist_item_id" ON "public"."checklist_reports" USING "btree" ("checklist_item_id");
+
+
+
+CREATE INDEX "idx_checklist_reports_company_resolution" ON "public"."checklist_reports" USING "btree" ("company_id", "resolution_status", "created_at" DESC);
 
 
 
@@ -3486,7 +3772,26 @@ CREATE INDEX "idx_checklist_reports_transaction_id" ON "public"."checklist_repor
 
 
 
+CREATE INDEX "idx_checklist_reports_transaction_open" ON "public"."checklist_reports" USING "btree" ("transaction_id") WHERE ("resolution_status" IS DISTINCT FROM 'resolved'::"text");
+
+
+
 CREATE INDEX "idx_companies_is_active" ON "public"."companies" USING "btree" ("is_active");
+
+
+
+CREATE INDEX "idx_company_events_search_blob_trgm" ON "public"."company_events" USING "gin" ("lower"(((((((COALESCE("actor_name", ''::"text") || ' '::"text") || COALESCE("target_label", ''::"text")) || ' '::"text") || COALESCE("details", ''::"text")) || ' '::"text") || COALESCE(
+CASE "event_type"
+    WHEN 'tool_created'::"text" THEN 'tool created'::"text"
+    WHEN 'tool_deleted'::"text" THEN 'tool deleted'::"text"
+    WHEN 'user_added'::"text" THEN 'user added'::"text"
+    WHEN 'user_joined'::"text" THEN 'user joined'::"text"
+    WHEN 'user_removed'::"text" THEN 'user removed'::"text"
+    WHEN 'user_left'::"text" THEN 'user left'::"text"
+    WHEN 'tracker_attached'::"text" THEN 'tracker attached'::"text"
+    WHEN 'tracker_detached'::"text" THEN 'tracker removed'::"text"
+    ELSE "replace"("event_type", '_'::"text", ' '::"text")
+END, ''::"text"))) "public"."gin_trgm_ops");
 
 
 
@@ -3566,6 +3871,10 @@ CREATE INDEX "idx_tool_transactions_batch_id" ON "public"."tool_transactions" US
 
 
 
+CREATE INDEX "idx_tool_transactions_company_timestamp" ON "public"."tool_transactions" USING "btree" ("company_id", "timestamp" DESC);
+
+
+
 CREATE INDEX "idx_tool_transactions_from_user_id" ON "public"."tool_transactions" USING "btree" ("from_user_id");
 
 
@@ -3583,6 +3892,10 @@ CREATE INDEX "idx_tool_transactions_tool_id" ON "public"."tool_transactions" USI
 
 
 CREATE INDEX "idx_tool_tx_location_trgm" ON "public"."tool_transactions" USING "gin" ("lower"("location") "public"."gin_trgm_ops");
+
+
+
+CREATE INDEX "idx_tool_tx_search_blob_trgm" ON "public"."tool_transactions" USING "gin" ("lower"(((((((((((((((COALESCE("location", ''::"text") || ' '::"text") || COALESCE("stored_at", ''::"text")) || ' '::"text") || COALESCE("notes", ''::"text")) || ' '::"text") || COALESCE("attribution", ''::"text")) || ' '::"text") || COALESCE("deleted_from_user_name", ''::"text")) || ' '::"text") || COALESCE("deleted_to_user_name", ''::"text")) || ' '::"text") || COALESCE("deleted_tool_number", ''::"text")) || ' '::"text") || COALESCE("deleted_tool_name", ''::"text"))) "public"."gin_trgm_ops");
 
 
 
@@ -3714,6 +4027,10 @@ CREATE OR REPLACE TRIGGER "trg_batches_active" BEFORE INSERT OR UPDATE ON "publi
 
 
 
+CREATE OR REPLACE TRIGGER "trg_checklist_report_updates_active" BEFORE INSERT OR UPDATE ON "public"."checklist_report_updates" FOR EACH ROW EXECUTE FUNCTION "public"."enforce_company_active"();
+
+
+
 CREATE OR REPLACE TRIGGER "trg_checklists_active" BEFORE INSERT OR UPDATE ON "public"."tool_checklists" FOR EACH ROW EXECUTE FUNCTION "public"."enforce_company_active"();
 
 
@@ -3798,6 +4115,21 @@ CREATE OR REPLACE TRIGGER "update_app_version_control_timestamp" BEFORE UPDATE O
 
 
 
+ALTER TABLE ONLY "public"."checklist_report_updates"
+    ADD CONSTRAINT "checklist_report_updates_actor_id_fkey" FOREIGN KEY ("actor_id") REFERENCES "public"."users"("id") ON DELETE SET NULL;
+
+
+
+ALTER TABLE ONLY "public"."checklist_report_updates"
+    ADD CONSTRAINT "checklist_report_updates_company_id_fkey" FOREIGN KEY ("company_id") REFERENCES "public"."companies"("id") ON DELETE CASCADE;
+
+
+
+ALTER TABLE ONLY "public"."checklist_report_updates"
+    ADD CONSTRAINT "checklist_report_updates_report_id_fkey" FOREIGN KEY ("report_id") REFERENCES "public"."checklist_reports"("id") ON DELETE CASCADE;
+
+
+
 ALTER TABLE ONLY "public"."checklist_reports"
     ADD CONSTRAINT "checklist_reports_checklist_item_id_fkey" FOREIGN KEY ("checklist_item_id") REFERENCES "public"."tool_checklists"("id") ON DELETE CASCADE;
 
@@ -3805,6 +4137,16 @@ ALTER TABLE ONLY "public"."checklist_reports"
 
 ALTER TABLE ONLY "public"."checklist_reports"
     ADD CONSTRAINT "checklist_reports_company_id_fkey" FOREIGN KEY ("company_id") REFERENCES "public"."companies"("id") ON DELETE CASCADE;
+
+
+
+ALTER TABLE ONLY "public"."checklist_reports"
+    ADD CONSTRAINT "checklist_reports_resolution_updated_by_fkey" FOREIGN KEY ("resolution_updated_by") REFERENCES "public"."users"("id") ON DELETE SET NULL;
+
+
+
+ALTER TABLE ONLY "public"."checklist_reports"
+    ADD CONSTRAINT "checklist_reports_resolved_by_fkey" FOREIGN KEY ("resolved_by") REFERENCES "public"."users"("id") ON DELETE SET NULL;
 
 
 
@@ -4082,6 +4424,10 @@ CREATE POLICY "Admins can manage access codes in their company" ON "public"."com
 
 
 
+CREATE POLICY "Admins can manage checklist report updates in their company" ON "public"."checklist_report_updates" TO "authenticated" USING (("public"."is_admin"("auth"."uid"()) AND ("company_id" = "public"."get_user_company_id"("auth"."uid"())) AND "public"."is_company_active"("company_id"))) WITH CHECK (("public"."is_admin"("auth"."uid"()) AND ("company_id" = "public"."get_user_company_id"("auth"."uid"())) AND "public"."is_company_active"("company_id")));
+
+
+
 CREATE POLICY "Admins can manage checklist reports in their company" ON "public"."checklist_reports" TO "authenticated" USING (("public"."is_admin"("auth"."uid"()) AND ("company_id" = "public"."get_user_company_id"("auth"."uid"())) AND "public"."is_company_active"("company_id"))) WITH CHECK (("public"."is_admin"("auth"."uid"()) AND ("company_id" = "public"."get_user_company_id"("auth"."uid"())) AND "public"."is_company_active"("company_id")));
 
 
@@ -4240,6 +4586,10 @@ CREATE POLICY "Service role can do everything on location_aliases" ON "public"."
 
 
 
+CREATE POLICY "Service role can do everything on report updates" ON "public"."checklist_report_updates" TO "service_role" USING (true) WITH CHECK (true);
+
+
+
 CREATE POLICY "Service role can do everything on reports" ON "public"."checklist_reports" TO "service_role" USING (true) WITH CHECK (true);
 
 
@@ -4372,6 +4722,10 @@ CREATE POLICY "Users can update tool ownership for transfers" ON "public"."tools
 
 
 
+CREATE POLICY "Users can view checklist report updates in their company" ON "public"."checklist_report_updates" FOR SELECT TO "authenticated" USING (("company_id" = "public"."get_user_company_id"("auth"."uid"())));
+
+
+
 CREATE POLICY "Users can view checklist reports in their company" ON "public"."checklist_reports" FOR SELECT TO "authenticated" USING ((("company_id" = "public"."get_user_company_id"("auth"."uid"())) OR (EXISTS ( SELECT 1
    FROM "public"."tool_transactions"
   WHERE (("tool_transactions"."id" = "checklist_reports"."transaction_id") AND (("tool_transactions"."from_user_id" = "auth"."uid"()) OR ("tool_transactions"."to_user_id" = "auth"."uid"())))))));
@@ -4435,6 +4789,9 @@ CREATE POLICY "Users can view transactions in their company" ON "public"."tool_t
 
 
 ALTER TABLE "public"."app_version_control" ENABLE ROW LEVEL SECURITY;
+
+
+ALTER TABLE "public"."checklist_report_updates" ENABLE ROW LEVEL SECURITY;
 
 
 ALTER TABLE "public"."checklist_reports" ENABLE ROW LEVEL SECURITY;
@@ -4892,6 +5249,12 @@ GRANT ALL ON FUNCTION "public"."join_company_with_code"("p_user_id" "uuid", "p_c
 
 
 
+REVOKE ALL ON FUNCTION "public"."list_admin_activity_feed"("p_query" "text", "p_limit" integer, "p_offset" integer) FROM PUBLIC;
+GRANT ALL ON FUNCTION "public"."list_admin_activity_feed"("p_query" "text", "p_limit" integer, "p_offset" integer) TO "authenticated";
+GRANT ALL ON FUNCTION "public"."list_admin_activity_feed"("p_query" "text", "p_limit" integer, "p_offset" integer) TO "service_role";
+
+
+
 GRANT ALL ON FUNCTION "public"."list_tool_search_aliases"("p_tool_id" "uuid") TO "anon";
 GRANT ALL ON FUNCTION "public"."list_tool_search_aliases"("p_tool_id" "uuid") TO "authenticated";
 GRANT ALL ON FUNCTION "public"."list_tool_search_aliases"("p_tool_id" "uuid") TO "service_role";
@@ -5149,6 +5512,12 @@ GRANT ALL ON FUNCTION "public"."upsert_tool_search_alias"("p_tool_id" "uuid", "p
 GRANT ALL ON TABLE "public"."app_version_control" TO "anon";
 GRANT ALL ON TABLE "public"."app_version_control" TO "authenticated";
 GRANT ALL ON TABLE "public"."app_version_control" TO "service_role";
+
+
+
+GRANT ALL ON TABLE "public"."checklist_report_updates" TO "anon";
+GRANT ALL ON TABLE "public"."checklist_report_updates" TO "authenticated";
+GRANT ALL ON TABLE "public"."checklist_report_updates" TO "service_role";
 
 
 

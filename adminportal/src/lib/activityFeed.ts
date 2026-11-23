@@ -58,6 +58,7 @@ type FeedRow = {
   actor_name?: string | null
   target_label?: string | null
   details?: string | null
+  payload?: unknown
 }
 
 type TxRow = {
@@ -177,6 +178,7 @@ function rowToFeedItem(row: FeedRow): ActivityFeedItem {
       target_id: null,
       target_label: row.target_label ?? null,
       details: row.details ?? null,
+      payload: row.payload ?? null,
       created_at: row.ts,
     }
     return { kind: 'event', id: `ev-${row.item_id}`, ts: row.ts, ev }
@@ -264,7 +266,7 @@ async function fetchRecentFallback(page: number, pageSize: number): Promise<{ it
   const to = from + pageSize - 1
 
   const [txCountRes, evCountRes] = await Promise.all([
-    supabase.from('tool_transactions').select('id', { count: 'exact', head: true }),
+    supabase.from('tool_transactions').select('id', { count: 'exact', head: true }).eq('suppress_activity_feed', false),
     supabase.from('company_events').select('id', { count: 'exact', head: true }),
   ])
   if (txCountRes.error) throw new Error(txCountRes.error.message)
@@ -275,7 +277,7 @@ async function fetchRecentFallback(page: number, pageSize: number): Promise<{ it
   // page, until that window passes the API row cap.
   if (need <= FALLBACK_CAP) {
     const [txRes, evRes] = await Promise.all([
-      supabase.from('tool_transactions').select(TX_SELECT).order('timestamp', { ascending: false }).range(0, need - 1),
+      supabase.from('tool_transactions').select(TX_SELECT).eq('suppress_activity_feed', false).order('timestamp', { ascending: false }).range(0, need - 1),
       supabase.from('company_events').select('*').order('created_at', { ascending: false }).range(0, need - 1),
     ])
     if (txRes.error) throw new Error(txRes.error.message)
@@ -288,7 +290,7 @@ async function fetchRecentFallback(page: number, pageSize: number): Promise<{ it
   }
 
   const [txRes, evRes] = await Promise.all([
-    supabase.from('tool_transactions').select(TX_SELECT).order('timestamp', { ascending: false }).range(from, to),
+    supabase.from('tool_transactions').select(TX_SELECT).eq('suppress_activity_feed', false).order('timestamp', { ascending: false }).range(from, to),
     supabase.from('company_events').select('*').order('created_at', { ascending: false }).range(from, to),
   ])
   if (txRes.error) throw new Error(txRes.error.message)
@@ -320,16 +322,16 @@ async function fetchSearchFallback(
 
   const txQueries = [
     ...TX_TEXT_COLUMNS.map((column) =>
-      supabase.from('tool_transactions').select(TX_SELECT).ilike(column, like).order('timestamp', { ascending: false }).limit(FALLBACK_CAP)
+      supabase.from('tool_transactions').select(TX_SELECT).eq('suppress_activity_feed', false).ilike(column, like).order('timestamp', { ascending: false }).limit(FALLBACK_CAP)
     ),
     ...chunk(toolIds, ID_CHUNK).map((ids) =>
-      supabase.from('tool_transactions').select(TX_SELECT).in('tool_id', ids).order('timestamp', { ascending: false }).limit(FALLBACK_CAP)
+      supabase.from('tool_transactions').select(TX_SELECT).eq('suppress_activity_feed', false).in('tool_id', ids).order('timestamp', { ascending: false }).limit(FALLBACK_CAP)
     ),
     ...chunk(userIds, ID_CHUNK).map((ids) =>
-      supabase.from('tool_transactions').select(TX_SELECT).in('from_user_id', ids).order('timestamp', { ascending: false }).limit(FALLBACK_CAP)
+      supabase.from('tool_transactions').select(TX_SELECT).eq('suppress_activity_feed', false).in('from_user_id', ids).order('timestamp', { ascending: false }).limit(FALLBACK_CAP)
     ),
     ...chunk(userIds, ID_CHUNK).map((ids) =>
-      supabase.from('tool_transactions').select(TX_SELECT).in('to_user_id', ids).order('timestamp', { ascending: false }).limit(FALLBACK_CAP)
+      supabase.from('tool_transactions').select(TX_SELECT).eq('suppress_activity_feed', false).in('to_user_id', ids).order('timestamp', { ascending: false }).limit(FALLBACK_CAP)
     ),
   ]
 

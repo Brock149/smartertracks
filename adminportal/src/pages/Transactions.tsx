@@ -1,8 +1,43 @@
-import { useState, useEffect, useMemo, useRef } from 'react'
+import { useState, useEffect, useMemo, useRef, Fragment } from 'react'
 import { supabase } from '../lib/supabaseClient'
 import { useCompanyFeatures } from '../hooks/useCompanyFeatures'
 import { searchTools } from '../lib/toolSearch'
 import { fetchActivityFeed, type ActivityFeedItem } from '../lib/activityFeed'
+
+type DuplicateDetail = {
+  tool_id?: string
+  number?: string
+  owner_name?: string | null
+}
+
+function duplicateDetails(payload: unknown): DuplicateDetail[] {
+  let value = payload
+  if (typeof value === 'string') {
+    try {
+      value = JSON.parse(value)
+    } catch {
+      return []
+    }
+  }
+  if (!Array.isArray(value)) return []
+  return value.filter((item) => item && typeof item === 'object') as DuplicateDetail[]
+}
+
+function DuplicateDetailList({ payload }: { payload: unknown }) {
+  const items = duplicateDetails(payload)
+  if (items.length === 0) {
+    return <p className="text-sm text-gray-500">No duplicate details were saved.</p>
+  }
+  return (
+    <ul className="max-h-64 overflow-y-auto space-y-1 text-sm text-gray-800">
+      {items.map((item, index) => (
+        <li key={item.tool_id || `${item.number}-${index}`}>
+          {item.number || 'Tool'} — {item.owner_name || 'Unassigned'}
+        </li>
+      ))}
+    </ul>
+  )
+}
 
 function eventMeta(eventType: string): { title: string; badge: string } {
   switch (eventType) {
@@ -22,6 +57,8 @@ function eventMeta(eventType: string): { title: string; badge: string } {
       return { title: 'Tracker attached', badge: 'text-blue-700 bg-blue-50' }
     case 'tracker_detached':
       return { title: 'Tracker removed', badge: 'text-gray-700 bg-gray-100' }
+    case 'tools_duplicated':
+      return { title: 'Tools duplicated', badge: 'text-blue-700 bg-blue-50' }
     default:
       return { title: eventType, badge: 'text-gray-700 bg-gray-50' }
   }
@@ -68,6 +105,7 @@ export default function Transactions() {
   const [searchTerm, setSearchTerm] = useState('')
   const [appliedSearch, setAppliedSearch] = useState('')
   const [reloadKey, setReloadKey] = useState(0)
+  const [expandedEventId, setExpandedEventId] = useState<string | null>(null)
   // Tracker state for the create-transaction modal.
   const [trackerPool, setTrackerPool] = useState<PoolTracker[]>([])
   const [activeTrackers, setActiveTrackers] = useState<Record<string, ActiveTrackerAssignment>>({})
@@ -625,37 +663,57 @@ export default function Transactions() {
                   if (item.kind === 'event') {
                     const ev = item.ev
                     const meta = eventMeta(ev.event_type)
+                    const isDuplicate = ev.event_type === 'tools_duplicated'
+                    const expanded = expandedEventId === item.id
                     return (
-                      <tr key={item.id} className="hover:bg-gray-50 bg-gray-50/40">
-                        <td className="px-6 py-4">
-                          <div className="text-lg font-medium text-gray-900 break-words">
-                            {ev.target_label || meta.title}
-                          </div>
-                          <span className={`inline-block mt-1 text-xs font-semibold px-2 py-0.5 rounded ${meta.badge}`}>
-                            {meta.title}
-                          </span>
-                        </td>
-                        <td className="px-6 py-4">
-                          <div className="text-lg text-gray-900 break-words">{ev.actor_name || 'System'}</div>
-                        </td>
-                        <td className="px-6 py-4">
-                          <div className="text-lg text-gray-400 break-words">—</div>
-                        </td>
-                        <td className="px-6 py-4">
-                          <div className="text-lg text-gray-400 break-words">—</div>
-                        </td>
-                        <td className="px-6 py-4">
-                          <div className="text-lg text-gray-400 break-words">—</div>
-                        </td>
-                        <td className="px-6 py-4">
-                          <div className="text-lg text-gray-900 break-words">
-                            {new Date(ev.created_at).toLocaleString()}
-                          </div>
-                        </td>
-                        <td className="px-6 py-4">
-                          <div className="text-lg text-gray-900 break-words">{ev.details || meta.title}</div>
-                        </td>
-                      </tr>
+                      <Fragment key={item.id}>
+                        <tr className="hover:bg-gray-50 bg-gray-50/40">
+                          <td className="px-6 py-4">
+                            <div className="text-lg font-medium text-gray-900 break-words">
+                              {ev.target_label || meta.title}
+                            </div>
+                            <span className={`inline-block mt-1 text-xs font-semibold px-2 py-0.5 rounded ${meta.badge}`}>
+                              {meta.title}
+                            </span>
+                          </td>
+                          <td className="px-6 py-4">
+                            <div className="text-lg text-gray-900 break-words">{ev.actor_name || 'System'}</div>
+                          </td>
+                          <td className="px-6 py-4">
+                            <div className="text-lg text-gray-400 break-words">—</div>
+                          </td>
+                          <td className="px-6 py-4">
+                            <div className="text-lg text-gray-400 break-words">—</div>
+                          </td>
+                          <td className="px-6 py-4">
+                            <div className="text-lg text-gray-400 break-words">—</div>
+                          </td>
+                          <td className="px-6 py-4">
+                            <div className="text-lg text-gray-900 break-words">
+                              {new Date(ev.created_at).toLocaleString()}
+                            </div>
+                          </td>
+                          <td className="px-6 py-4">
+                            <div className="text-lg text-gray-900 break-words">{ev.details || meta.title}</div>
+                            {isDuplicate && (
+                              <button
+                                type="button"
+                                className="mt-2 text-sm font-medium text-blue-600 hover:text-blue-800"
+                                onClick={() => setExpandedEventId(expanded ? null : item.id)}
+                              >
+                                {expanded ? 'Hide details' : 'Click here for more'}
+                              </button>
+                            )}
+                          </td>
+                        </tr>
+                        {isDuplicate && expanded && (
+                          <tr className="bg-gray-50/40">
+                            <td colSpan={7} className="px-6 pb-4">
+                              <DuplicateDetailList payload={ev.payload} />
+                            </td>
+                          </tr>
+                        )}
+                      </Fragment>
                     )
                   }
                   const transaction = item.tx
@@ -726,6 +784,8 @@ export default function Transactions() {
               if (item.kind === 'event') {
                 const ev = item.ev
                 const meta = eventMeta(ev.event_type)
+                const isDuplicate = ev.event_type === 'tools_duplicated'
+                const expanded = expandedEventId === item.id
                 return (
                   <div key={item.id} className="bg-white shadow rounded-lg p-4 border border-gray-200">
                     <div className="mb-2">
@@ -740,15 +800,25 @@ export default function Transactions() {
                         <span className="text-gray-900">{ev.actor_name || 'System'}</span>
                       </div>
                       {ev.details && (
-                        <div className="flex justify-between">
+                        <div className="flex justify-between gap-4">
                           <span className="text-gray-500">Details:</span>
-                          <span className="text-gray-900 text-right max-w-48 break-words">{ev.details}</span>
+                          <span className="text-gray-900 text-right break-words">{ev.details}</span>
                         </div>
                       )}
                       <div className="flex justify-between">
                         <span className="text-gray-500">When:</span>
                         <span className="text-gray-900">{new Date(ev.created_at).toLocaleString()}</span>
                       </div>
+                      {isDuplicate && (
+                        <button
+                          type="button"
+                          className="text-sm font-medium text-blue-600 hover:text-blue-800"
+                          onClick={() => setExpandedEventId(expanded ? null : item.id)}
+                        >
+                          {expanded ? 'Hide details' : 'Click here for more'}
+                        </button>
+                      )}
+                      {isDuplicate && expanded && <DuplicateDetailList payload={ev.payload} />}
                     </div>
                   </div>
                 )

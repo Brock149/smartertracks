@@ -23,6 +23,8 @@ import {
 } from '../lib/toolSearch'
 import ReportDamageModal from '../components/ReportDamageModal'
 import UpdateLocationModal from '../components/UpdateLocationModal'
+import UserPicker from '../components/UserPicker'
+import DuplicateToolModal from '../components/DuplicateToolModal'
 
 interface Tool {
   id: string
@@ -76,6 +78,11 @@ export default function Tools() {
   const [isChecklistModalOpen, setIsChecklistModalOpen] = useState(false)
   const [loadingChecklist, setLoadingChecklist] = useState(false)
   const [isCreateModalOpen, setIsCreateModalOpen] = useState(false)
+  const [isDuplicateOpen, setIsDuplicateOpen] = useState(false)
+  const [companyUsers, setCompanyUsers] = useState<Array<{ id: string; name: string }>>([])
+  const [useDefaultOwner, setUseDefaultOwner] = useState(false)
+  const [defaultOwnerId, setDefaultOwnerId] = useState<string | null>(null)
+  const [createOwnerId, setCreateOwnerId] = useState<string | null>(null)
   const [custodyTool, setCustodyTool] = useState<{ id: string; label: string; mode: 'report' | 'location' } | null>(null)
   const [sortMode, setSortMode] = useState<'number' | 'name' | 'created_at'>('number')
   const [newTool, setNewTool] = useState({
@@ -134,7 +141,12 @@ export default function Tools() {
     console.log('Tools component mounted')
     fetchTools()
     getMyCompanySettings()
-      .then((settings) => setDefaultLocation(settings?.default_location || ''))
+      .then((settings) => {
+        setDefaultLocation(settings?.default_location || '')
+        const ownerOn = !!settings?.use_default_owner && !!settings?.default_owner_id
+        setUseDefaultOwner(ownerOn)
+        setDefaultOwnerId(ownerOn ? settings?.default_owner_id || null : null)
+      })
       .catch(() => setDefaultLocation(''))
 
     // Subscribe to changes in tool_transactions
@@ -205,8 +217,13 @@ export default function Tools() {
 
       if (usersError) throw usersError
 
+      const sortedUsers = (usersData || [])
+        .slice()
+        .sort((a, b) => a.name.localeCompare(b.name))
+      setCompanyUsers(sortedUsers)
+
       // Create a map of users for quick lookup
-      const usersMap = new Map(usersData?.map(user => [user.id, user]) || [])
+      const usersMap = new Map(sortedUsers.map(user => [user.id, user]))
 
       // Then get the latest transaction for each tool
       const { data: transactionsData, error: transactionsError } = await supabase
@@ -289,7 +306,13 @@ export default function Tools() {
             'Content-Type': 'application/json',
             'Authorization': `Bearer ${(await supabase.auth.getSession()).data.session?.access_token}`
           },
-          body: JSON.stringify({ ...newTool, location: newTool.location.trim(), checklist: checklistToSend })
+          body: JSON.stringify({
+            ...newTool,
+            location: newTool.location.trim(),
+            checklist: checklistToSend,
+            owner_id: createOwnerId,
+            owner_specified: true,
+          })
         }
       )
       const data = await response.json()
@@ -321,6 +344,7 @@ export default function Tools() {
         checklist: []
       });
       setLocationIsDefault(true);
+      setCreateOwnerId(useDefaultOwner ? defaultOwnerId : null);
       setNewToolImages([]);
       setNewToolImagesAdded([]);
       setPendingCreateImages([]);
@@ -551,6 +575,7 @@ export default function Tools() {
       checklist: []
     });
     setLocationIsDefault(true);
+    setCreateOwnerId(useDefaultOwner ? defaultOwnerId : null);
     setNewToolImages([]);
     setNewToolImagesAdded([]);
     setPendingCreateImages([]);
@@ -838,6 +863,7 @@ export default function Tools() {
       return { ...prev, checklist: withChecklist, location: defaultLocation }
     })
     setLocationIsDefault(!!defaultLocation)
+    setCreateOwnerId(useDefaultOwner ? defaultOwnerId : null)
     setIsCreateModalOpen(true)
   }
 
@@ -851,7 +877,7 @@ export default function Tools() {
         <>
           <div className="flex flex-col sm:flex-row sm:justify-between sm:items-center mb-6 gap-4">
             <h1 className="text-xl md:text-2xl font-bold text-gray-900">Tools</h1>
-            <div className="flex items-center gap-3">
+            <div className="flex flex-wrap items-center gap-3">
               <div className="flex items-center gap-2">
                 <span className="text-sm text-gray-600">Sort by:</span>
                 <div className="inline-flex rounded-md shadow-sm overflow-hidden border border-gray-200">
@@ -898,6 +924,12 @@ export default function Tools() {
                   )}
                 </div>
               </div>
+              <button
+                onClick={() => setIsDuplicateOpen(true)}
+                className="border border-blue-600 text-blue-700 px-4 py-2 rounded-lg hover:bg-blue-50 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:ring-offset-2 text-sm md:text-base"
+              >
+                Duplicate Tool
+              </button>
               <button
                 onClick={openCreateModal}
                 className="bg-blue-600 text-white px-4 py-2 rounded-lg hover:bg-blue-700 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:ring-offset-2 text-sm md:text-base"
@@ -1238,6 +1270,25 @@ export default function Tools() {
                   />
                   <p className="text-xs text-gray-500 mt-1">
                     Pre-filled with your company's default location. Edit or clear it to set something else.
+                  </p>
+                </div>
+
+                <div>
+                  <label className="block font-medium mb-2 text-base md:text-lg">
+                    Assign tool to
+                    {useDefaultOwner && createOwnerId && createOwnerId === defaultOwnerId && (
+                      <span className="ml-2 text-sm font-normal text-gray-400">(default owner)</span>
+                    )}
+                  </label>
+                  <UserPicker
+                    users={companyUsers}
+                    value={createOwnerId}
+                    onChange={setCreateOwnerId}
+                    placeholder="Unassigned"
+                    inputClassName="w-full border rounded-lg px-3 md:px-5 py-2 md:py-3 text-base md:text-lg focus:outline-none focus:ring-2 focus:ring-blue-500"
+                  />
+                  <p className="text-xs text-gray-500 mt-1">
+                    Pre-filled with your company's default owner. Search to assign someone else, or choose Unassigned.
                   </p>
                 </div>
 
@@ -2038,6 +2089,18 @@ export default function Tools() {
           onClose={() => setCustodyTool(null)}
           onSubmitted={() => {
             setCustodyTool(null)
+            fetchTools()
+          }}
+        />
+      )}
+      {isDuplicateOpen && (
+        <DuplicateToolModal
+          users={companyUsers}
+          defaultOwnerId={useDefaultOwner ? defaultOwnerId : null}
+          onClose={() => setIsDuplicateOpen(false)}
+          onCreated={() => {
+            setSortMode('created_at')
+            setCurrentPage(1)
             fetchTools()
           }}
         />
