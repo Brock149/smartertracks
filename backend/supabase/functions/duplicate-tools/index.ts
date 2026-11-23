@@ -78,12 +78,15 @@ serve(async (req) => {
       return { owner_id: typeof ownerId === 'string' && ownerId ? ownerId : null }
     })
 
+    const location = typeof body?.location === 'string' ? body.location.trim() : ''
+
     const { data, error } = await supabaseClient.rpc('duplicate_tools', {
       p_source_tool_id: sourceToolId,
       p_company_id: userData.company_id,
       p_actor_id: user.id,
       p_actor_name: userData.name || user.email || 'An admin',
       p_copies: copies,
+      p_location: location || null,
     })
 
     if (error) {

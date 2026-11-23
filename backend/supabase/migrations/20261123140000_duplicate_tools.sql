@@ -141,12 +141,18 @@ GRANT ALL ON FUNCTION public.create_tool_with_checklist(text, text, text, text, 
 -- p_copies is an ordered array of { "owner_id": "<uuid>" | null }.
 -- Numbers are "{name} #{n}", with a trailing " #123" stripped from the name
 -- so the base stays stable. Owners are applied in array order.
+-- p_location, when set, is the location stored on every copy. Empty uses the
+-- source tool's latest location.
+DROP FUNCTION IF EXISTS public.duplicate_tools(uuid, uuid, uuid, text, jsonb);
+DROP FUNCTION IF EXISTS public.duplicate_tools(uuid, uuid, uuid, text, jsonb, text);
+
 CREATE OR REPLACE FUNCTION public.duplicate_tools(
   p_source_tool_id uuid,
   p_company_id uuid,
   p_actor_id uuid,
   p_actor_name text,
-  p_copies jsonb
+  p_copies jsonb,
+  p_location text DEFAULT NULL
 ) RETURNS jsonb
 LANGUAGE plpgsql
 SECURITY DEFINER
@@ -251,14 +257,18 @@ begin
 
     v_next := v_max + 1;
 
-    select tx.location into v_location
-    from tool_transactions tx
-    where tx.tool_id = p_source_tool_id
-    order by tx.timestamp desc nulls last, tx.created_at desc
-    limit 1;
+    if p_location is not null and btrim(p_location) <> '' then
+        v_location := btrim(p_location);
+    else
+        select tx.location into v_location
+        from tool_transactions tx
+        where tx.tool_id = p_source_tool_id
+        order by tx.timestamp desc nulls last, tx.created_at desc
+        limit 1;
 
-    if v_location is null or btrim(v_location) = '' then
-        v_location := 'Not specified';
+        if v_location is null or btrim(v_location) = '' then
+            v_location := 'Not specified';
+        end if;
     end if;
     v_location := normalize_location(p_company_id, v_location);
 
@@ -390,11 +400,11 @@ begin
 end;
 $$;
 
-ALTER FUNCTION public.duplicate_tools(uuid, uuid, uuid, text, jsonb) OWNER TO postgres;
+ALTER FUNCTION public.duplicate_tools(uuid, uuid, uuid, text, jsonb, text) OWNER TO postgres;
 
-REVOKE ALL ON FUNCTION public.duplicate_tools(uuid, uuid, uuid, text, jsonb) FROM PUBLIC;
-REVOKE ALL ON FUNCTION public.duplicate_tools(uuid, uuid, uuid, text, jsonb) FROM anon;
-GRANT EXECUTE ON FUNCTION public.duplicate_tools(uuid, uuid, uuid, text, jsonb) TO service_role;
+REVOKE ALL ON FUNCTION public.duplicate_tools(uuid, uuid, uuid, text, jsonb, text) FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.duplicate_tools(uuid, uuid, uuid, text, jsonb, text) FROM anon;
+GRANT EXECUTE ON FUNCTION public.duplicate_tools(uuid, uuid, uuid, text, jsonb, text) TO service_role;
 
 CREATE OR REPLACE FUNCTION public.list_admin_activity_feed(
   p_query text DEFAULT '',
