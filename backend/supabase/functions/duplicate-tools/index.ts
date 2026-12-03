@@ -73,9 +73,13 @@ serve(async (req) => {
       )
     }
 
-    const copies = rawCopies.map((item: { owner_id?: string | null }) => {
+    const copies = rawCopies.map((item: { owner_id?: string | null; location?: unknown }) => {
       const ownerId = item?.owner_id
-      return { owner_id: typeof ownerId === 'string' && ownerId ? ownerId : null }
+      const location = typeof item?.location === 'string' ? item.location.trim() : ''
+      return {
+        owner_id: typeof ownerId === 'string' && ownerId ? ownerId : null,
+        location,
+      }
     })
 
     const location = typeof body?.location === 'string' ? body.location.trim() : ''

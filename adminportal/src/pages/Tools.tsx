@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { useSearchParams } from 'react-router-dom'
 import { supabase } from '../lib/supabaseClient'
 import { ToolImageUpload } from '../components/ToolImageUpload'
 import { ToolImageGallery } from '../components/ToolImageGallery'
@@ -20,6 +21,7 @@ import {
   setToolIncludeInGlobalSearch,
   regenerateToolAliases,
   type ToolSearchAlias,
+  type ToolSearchResult,
 } from '../lib/toolSearch'
 import ReportDamageModal from '../components/ReportDamageModal'
 import UpdateLocationModal from '../components/UpdateLocationModal'
@@ -60,12 +62,37 @@ interface ChecklistItem {
   required: boolean
 }
 
+function mapSearchResults(results: ToolSearchResult[]): Tool[] {
+  return results.map((t) => ({
+    id: t.id,
+    number: t.number,
+    name: t.name,
+    description: t.description || '',
+    created_at: '',
+    company_id: t.company_id || '',
+    current_owner: t.current_owner ?? null,
+    include_in_global_search: t.include_in_global_search,
+    match_rank: t.match_rank ?? 0,
+    owner: t.owner_name ? { name: t.owner_name } : undefined,
+    latest_transaction: t.location
+      ? [{ location: t.location, stored_at: t.stored_at || '', timestamp: '' }]
+      : [],
+    photo_url: t.photo_url || undefined,
+  }))
+}
+
 export default function Tools() {
   const { features } = useCompanyFeatures()
   const [tools, setTools] = useState<Tool[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
-  const [searchTerm, setSearchTerm] = useState('')
+  const [searchParams, setSearchParams] = useSearchParams()
+  const searchTerm = searchParams.get('q') ?? ''
+  const searchTermRef = useRef(searchTerm)
+  searchTermRef.current = searchTerm
+  const searchRequestRef = useRef(0)
+  const toolsFetchRef = useRef(0)
+  const locationOverridesRef = useRef(new Map<string, { location: string; storedAt: string }>())
   const [remoteSearchResults, setRemoteSearchResults] = useState<Tool[] | null>(null)
   const [searchingRemote, setSearchingRemote] = useState(false)
   const [editAliases, setEditAliases] = useState<ToolSearchAlias[]>([])
@@ -160,14 +187,13 @@ export default function Tools() {
           table: 'tool_transactions'
         },
         () => {
-          // Refresh tools data when any transaction changes
-          fetchTools()
+          refreshToolsInBackground()
         }
       )
       .subscribe()
 
     const handleReconnectRefresh = () => {
-      fetchTools()
+      refreshToolsInBackground()
     }
 
     // Refresh data when the browser regains connectivity or focus
@@ -194,10 +220,83 @@ export default function Tools() {
     if (tools.length > 0) checkImages();
   }, [tools]);
 
-  async function fetchTools() {
+  function setSearchTerm(value: string) {
+    setSearchParams((prev) => {
+      const next = new URLSearchParams(prev)
+      if (value) next.set('q', value)
+      else next.delete('q')
+      return next
+    }, { replace: true })
+  }
+
+  function withLocationOverrides(list: Tool[]): Tool[] {
+    const overrides = locationOverridesRef.current
+    if (overrides.size === 0) return list
+    return list.map((tool) => {
+      const override = overrides.get(tool.id)
+      if (!override) return tool
+      const current = tool.latest_transaction?.[0]
+      if ((current?.location || '') === override.location) {
+        overrides.delete(tool.id)
+        return tool
+      }
+      return {
+        ...tool,
+        latest_transaction: [{
+          location: override.location,
+          stored_at: override.storedAt,
+          timestamp: current?.timestamp || new Date().toISOString(),
+        }],
+      }
+    })
+  }
+
+  function applyLocationUpdate(toolId: string, location: string, storedAt: string) {
+    locationOverridesRef.current.set(toolId, { location, storedAt })
+    const patch = (tool: Tool): Tool => {
+      if (tool.id !== toolId) return tool
+      return {
+        ...tool,
+        latest_transaction: [{
+          location,
+          stored_at: storedAt,
+          timestamp: new Date().toISOString(),
+        }],
+      }
+    }
+    setTools((prev) => prev.map(patch))
+    setRemoteSearchResults((prev) => (prev ? prev.map(patch) : prev))
+  }
+
+  async function refreshActiveSearch() {
+    const term = searchTermRef.current.trim()
+    if (!term) return
+    const requestId = ++searchRequestRef.current
     try {
-      setLoading(true)
-      setError(null)
+      const results = await searchTools({ q: term, limit: 100, scope: 'global' })
+      if (requestId !== searchRequestRef.current) return
+      if (searchTermRef.current.trim() !== term) return
+      setRemoteSearchResults(withLocationOverrides(mapSearchResults(results)))
+    } catch (err) {
+      console.error('Remote tool search failed', err)
+    } finally {
+      if (requestId === searchRequestRef.current) setSearchingRemote(false)
+    }
+  }
+
+  function refreshToolsInBackground() {
+    void fetchTools({ silent: true })
+    void refreshActiveSearch()
+  }
+
+  async function fetchTools(options?: { silent?: boolean }) {
+    const silent = options?.silent === true
+    const requestId = ++toolsFetchRef.current
+    try {
+      if (!silent) {
+        setLoading(true)
+        setError(null)
+      }
       console.log('Fetching tools...')
       
       // Browse list matches global search: hide tools opted out via group / flag
@@ -258,13 +357,14 @@ export default function Tools() {
         return an - bn
       })
 
-      setTools(toolsWithTransactions)
+      if (requestId !== toolsFetchRef.current) return
+      setTools(withLocationOverrides(toolsWithTransactions))
       console.log('Tools state updated:', toolsWithTransactions)
     } catch (error: any) {
       console.error('Error fetching tools:', error)
-      setError(error.message)
+      if (requestId === toolsFetchRef.current && !silent) setError(error.message)
     } finally {
-      setLoading(false)
+      if (requestId === toolsFetchRef.current) setLoading(false)
     }
   }
 
@@ -709,33 +809,17 @@ export default function Tools() {
 
     let cancelled = false
     setSearchingRemote(true)
+    const requestId = ++searchRequestRef.current
     const handle = setTimeout(async () => {
       try {
         const results = await searchTools({ q: term, limit: 100, scope: 'global' })
-        if (cancelled) return
-        setRemoteSearchResults(
-          results.map((t) => ({
-            id: t.id,
-            number: t.number,
-            name: t.name,
-            description: t.description || '',
-            created_at: '',
-            company_id: t.company_id || '',
-            current_owner: t.current_owner ?? null,
-            include_in_global_search: t.include_in_global_search,
-            match_rank: t.match_rank ?? 0,
-            owner: t.owner_name ? { name: t.owner_name } : undefined,
-            latest_transaction: t.location
-              ? [{ location: t.location, stored_at: t.stored_at || '', timestamp: '' }]
-              : [],
-            photo_url: t.photo_url || undefined,
-          }))
-        )
+        if (cancelled || requestId !== searchRequestRef.current) return
+        setRemoteSearchResults(withLocationOverrides(mapSearchResults(results)))
       } catch (err: any) {
         console.error('Remote tool search failed', err)
-        if (!cancelled) setRemoteSearchResults([])
+        if (!cancelled && requestId === searchRequestRef.current) setRemoteSearchResults([])
       } finally {
-        if (!cancelled) setSearchingRemote(false)
+        if (!cancelled && requestId === searchRequestRef.current) setSearchingRemote(false)
       }
     }, 300)
 
@@ -2087,9 +2171,11 @@ export default function Tools() {
           toolId={custodyTool.id}
           toolLabel={custodyTool.label}
           onClose={() => setCustodyTool(null)}
-          onSubmitted={() => {
+          onSubmitted={(saved) => {
+            const toolId = custodyTool.id
             setCustodyTool(null)
-            fetchTools()
+            applyLocationUpdate(toolId, saved.location, saved.storedAt)
+            void refreshActiveSearch()
           }}
         />
       )}
@@ -2097,11 +2183,13 @@ export default function Tools() {
         <DuplicateToolModal
           users={companyUsers}
           defaultOwnerId={useDefaultOwner ? defaultOwnerId : null}
+          defaultLocation={defaultLocation}
           onClose={() => setIsDuplicateOpen(false)}
           onCreated={() => {
             setSortMode('created_at')
             setCurrentPage(1)
             fetchTools()
+            void refreshActiveSearch()
           }}
         />
       )}

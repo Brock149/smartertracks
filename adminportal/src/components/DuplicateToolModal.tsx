@@ -14,6 +14,7 @@ type SourceTool = {
 type CopyRow = {
   number: string
   ownerId: string | null
+  location: string
   selected: boolean
 }
 
@@ -45,11 +46,13 @@ export default function DuplicateToolModal({
   onCreated,
   users,
   defaultOwnerId,
+  defaultLocation,
 }: {
   onClose: () => void
   onCreated: () => void
   users: PickerUser[]
   defaultOwnerId: string | null
+  defaultLocation: string
 }) {
   const [toolQuery, setToolQuery] = useState('')
   const [showToolResults, setShowToolResults] = useState(false)
@@ -57,8 +60,8 @@ export default function DuplicateToolModal({
   const [loadingTools, setLoadingTools] = useState(true)
   const [selected, setSelected] = useState<SourceTool | null>(null)
   const [previewImage, setPreviewImage] = useState<string | null>(null)
-  const [locationInput, setLocationInput] = useState('')
-  const [editingLocation, setEditingLocation] = useState(false)
+  const [prefillLocation, setPrefillLocation] = useState('')
+  const prefillRef = useRef('')
   const [quantityInput, setQuantityInput] = useState('1')
   const [existingNumbers, setExistingNumbers] = useState<string[]>([])
   const [numbersToolId, setNumbersToolId] = useState<string | null>(null)
@@ -99,8 +102,8 @@ export default function DuplicateToolModal({
     if (!selected) {
       setRows([])
       setPreviewImage(null)
-      setLocationInput('')
-      setEditingLocation(false)
+      setPrefillLocation('')
+      prefillRef.current = ''
       setExistingNumbers([])
       setNumbersToolId(null)
       return
@@ -131,8 +134,8 @@ export default function DuplicateToolModal({
 
       const image = images[0]
       setPreviewImage(image?.thumb_url || image?.image_url || tool.photo_url || null)
-      setLocationInput(locationRes.data?.[0]?.location || '')
-      setEditingLocation(false)
+      const sourceLocation = (locationRes.data?.[0]?.location || '').trim()
+      setPrefillLocation(sourceLocation || defaultLocation.trim() || 'Not specified')
       setExistingNumbers((numberRes.data || []).map((row) => String(row.number)))
       setNumbersToolId(tool.id)
       setPreparing(false)
@@ -142,7 +145,7 @@ export default function DuplicateToolModal({
     return () => {
       cancelled = true
     }
-  }, [selected])
+  }, [selected, defaultLocation])
 
   useEffect(() => {
     if (!selected || numbersToolId !== selected.id) {
@@ -156,17 +159,24 @@ export default function DuplicateToolModal({
       existingNumbers,
       parsedQuantity
     )
-    const keepOwners = sourceIdRef.current === selected.id
+    const keepEdits = sourceIdRef.current === selected.id
     sourceIdRef.current = selected.id
+    const previousPrefill = prefillRef.current
+    const nextPrefill = prefillLocation
+    prefillRef.current = nextPrefill
     setRows((prev) => numbers.map((number, index) => {
-      const previous = keepOwners ? prev[index] : undefined
+      const previous = keepEdits ? prev[index] : undefined
+      const location = !previous || previous.location === previousPrefill
+        ? nextPrefill
+        : previous.location
       return {
         number,
         ownerId: previous ? previous.ownerId : defaultOwnerId,
+        location,
         selected: previous ? previous.selected : false,
       }
     }))
-  }, [selected, numbersToolId, existingNumbers, parsedQuantity, quantityValid, defaultOwnerId])
+  }, [selected, numbersToolId, existingNumbers, parsedQuantity, quantityValid, defaultOwnerId, prefillLocation])
 
   const term = toolQuery.trim().toLowerCase()
   const filteredTools = sourceTools.filter((tool) => {
@@ -187,6 +197,17 @@ export default function DuplicateToolModal({
     })
   }
 
+  function changeLocation(index: number, location: string) {
+    setRows((prev) => {
+      const target = prev[index]
+      if (!target) return prev
+      if (target.selected) {
+        return prev.map((item) => item.selected ? { ...item, location } : item)
+      }
+      return prev.map((item, itemIndex) => itemIndex === index ? { ...item, location } : item)
+    })
+  }
+
   async function handleCreate() {
     if (!selected || !quantityValid || rows.length === 0 || creating) return
     setCreating(true)
@@ -202,8 +223,10 @@ export default function DuplicateToolModal({
           },
           body: JSON.stringify({
             source_tool_id: selected.id,
-            location: locationInput.trim(),
-            copies: rows.map((row) => ({ owner_id: row.ownerId })),
+            copies: rows.map((row) => ({
+              owner_id: row.ownerId,
+              location: row.location.trim(),
+            })),
           }),
         }
       )
@@ -225,7 +248,7 @@ export default function DuplicateToolModal({
 
   return (
     <div className="admin-sheet-overlay">
-      <div className="bg-white rounded-lg shadow-lg w-full max-w-3xl relative max-h-[90vh] admin-sheet-panel flex flex-col">
+      <div className="bg-white rounded-lg shadow-lg w-full max-w-5xl relative max-h-[90vh] admin-sheet-panel flex flex-col">
         <div className="p-4 md:p-6 border-b">
           <button
             className="absolute top-4 right-4 text-gray-400 hover:text-gray-700 text-2xl"
@@ -301,39 +324,6 @@ export default function DuplicateToolModal({
                 {selected.description && (
                   <div className="break-words"><span className="font-medium text-gray-900">Description:</span> {selected.description}</div>
                 )}
-                <div className="flex flex-wrap items-center gap-2">
-                  <span className="font-medium text-gray-900">Location for these copies:</span>
-                  {editingLocation ? (
-                    <>
-                      <input
-                        type="text"
-                        value={locationInput}
-                        autoFocus
-                        onChange={(e) => setLocationInput(e.target.value)}
-                        placeholder="Warehouse, van, job site..."
-                        className="border rounded-lg px-2 py-1 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
-                      />
-                      <button
-                        type="button"
-                        className="text-sm font-medium text-blue-600 hover:text-blue-800"
-                        onClick={() => setEditingLocation(false)}
-                      >
-                        Done
-                      </button>
-                    </>
-                  ) : (
-                    <>
-                      <span>{locationInput.trim() || 'Not set'}</span>
-                      <button
-                        type="button"
-                        className="text-sm font-medium text-blue-600 hover:text-blue-800"
-                        onClick={() => setEditingLocation(true)}
-                      >
-                        Edit
-                      </button>
-                    </>
-                  )}
-                </div>
               </div>
             </div>
           )}
@@ -362,10 +352,10 @@ export default function DuplicateToolModal({
           {selected && quantityValid && (
             <div className="space-y-2">
               <p className="text-xs text-gray-500">
-                Check the copies you want to assign together. Change the owner on any checked row and the other checked rows follow.
+                Check the copies you want to assign together. Change the owner or location on any checked row and the other checked rows follow.
               </p>
               <div className="border rounded-lg">
-                <div className="grid grid-cols-[2.5rem_1fr_1fr] items-center gap-3 px-3 py-2 bg-gray-50 border-b text-xs font-medium uppercase tracking-wide text-gray-500">
+                <div className="grid grid-cols-[2.5rem_minmax(0,1.2fr)_minmax(0,1fr)_minmax(0,1fr)] items-center gap-3 px-3 py-2 bg-gray-50 border-b text-xs font-medium uppercase tracking-wide text-gray-500">
                   <input
                     type="checkbox"
                     checked={allSelected}
@@ -378,12 +368,13 @@ export default function DuplicateToolModal({
                   />
                   <span>Tool</span>
                   <span>Owner</span>
+                  <span>Location</span>
                 </div>
                 {preparing ? (
                   <div className="px-3 py-4 text-sm text-gray-500">Preparing numbers...</div>
                 ) : (
                   rows.map((row, index) => (
-                    <div key={row.number} className="grid grid-cols-[2.5rem_1fr_1fr] items-center gap-3 px-3 py-2 border-t">
+                    <div key={row.number} className="grid grid-cols-[2.5rem_minmax(0,1.2fr)_minmax(0,1fr)_minmax(0,1fr)] items-center gap-3 px-3 py-2 border-t">
                       <input
                         type="checkbox"
                         checked={row.selected}
@@ -401,6 +392,14 @@ export default function DuplicateToolModal({
                         users={users}
                         value={row.ownerId}
                         onChange={(ownerId) => changeOwner(index, ownerId)}
+                      />
+                      <input
+                        type="text"
+                        value={row.location}
+                        aria-label={`Location for ${row.number}`}
+                        onChange={(e) => changeLocation(index, e.target.value)}
+                        placeholder="Shop, truck, job site..."
+                        className="w-full border rounded-lg px-2 py-1.5 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
                       />
                     </div>
                   ))

@@ -245,7 +245,7 @@ export async function submitLocationUpdate(params: {
   location: string
   storedAt: string
   notes?: string
-}): Promise<void> {
+}): Promise<{ location: string; storedAt: string }> {
   const newLocation = params.location.trim()
   const newStoredAt = params.storedAt.trim()
   if (!newLocation || !newStoredAt) {
@@ -301,4 +301,5 @@ export async function submitLocationUpdate(params: {
   })
 
   if (error) throw error
+  return { location: finalLocation, storedAt: newStoredAt }
 }

@@ -8,6 +8,7 @@ type DuplicateDetail = {
   tool_id?: string
   number?: string
   owner_name?: string | null
+  location?: string | null
 }
 
 function duplicateDetails(payload: unknown): DuplicateDetail[] {
@@ -32,7 +33,7 @@ function DuplicateDetailList({ payload }: { payload: unknown }) {
     <ul className="max-h-64 overflow-y-auto space-y-1 text-sm text-gray-800">
       {items.map((item, index) => (
         <li key={item.tool_id || `${item.number}-${index}`}>
-          {item.number || 'Tool'} — {item.owner_name || 'Unassigned'}
+          {item.number || 'Tool'} — {item.owner_name || 'Unassigned'}{item.location ? ` — ${item.location}` : ''}
         </li>
       ))}
     </ul>

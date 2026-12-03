@@ -6,7 +6,7 @@ type Props = {
   toolId: string
   toolLabel: string
   onClose: () => void
-  onSubmitted: () => void
+  onSubmitted: (result: { location: string; storedAt: string }) => void
 }
 
 export default function UpdateLocationModal({ toolId, toolLabel, onClose, onSubmitted }: Props) {
@@ -43,8 +43,8 @@ export default function UpdateLocationModal({ toolId, toolLabel, onClose, onSubm
     try {
       setSaving(true)
       setError(null)
-      await submitLocationUpdate({ toolId, location, storedAt, notes })
-      onSubmitted()
+      const saved = await submitLocationUpdate({ toolId, location, storedAt, notes })
+      onSubmitted(saved)
     } catch (err: any) {
       setError(err.message || 'Failed to update location')
     } finally {
