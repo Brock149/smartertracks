@@ -5,7 +5,23 @@ module.exports = {
     "./src/**/*.{js,ts,jsx,tsx}",
   ],
   theme: {
-    extend: {},
+    extend: {
+      keyframes: {
+        'brand-zoom': {
+          '0%': { transform: 'scale(0.82)', opacity: '0' },
+          '100%': { transform: 'scale(1)', opacity: '1' },
+        },
+        'brand-name': {
+          '0%': { opacity: '0', transform: 'translateY(8px)' },
+          '45%': { opacity: '0', transform: 'translateY(8px)' },
+          '100%': { opacity: '1', transform: 'translateY(0)' },
+        },
+      },
+      animation: {
+        'brand-zoom': 'brand-zoom 0.7s ease-out both',
+        'brand-name': 'brand-name 0.9s ease-out both',
+      },
+    },
   },
   plugins: [],
 } 

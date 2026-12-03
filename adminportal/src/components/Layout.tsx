@@ -1,5 +1,6 @@
 import { Link, Outlet, useLocation, useNavigate } from 'react-router-dom'
-import { useState, useEffect, useRef } from 'react'
+import { useState, useEffect, useRef, useCallback } from 'react'
+import BrandIntro from './BrandIntro'
 import { supabase } from '../lib/supabaseClient'
 import { useCompanyFeatures } from '../hooks/useCompanyFeatures'
 import type { CompanyFeatures } from '../hooks/useCompanyFeatures'
@@ -42,7 +43,10 @@ export default function Layout() {
   const { features } = useCompanyFeatures()
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false)
   const [isProfileMenuOpen, setIsProfileMenuOpen] = useState(false)
+  const [showIntro, setShowIntro] = useState(true)
   const profileMenuRef = useRef<HTMLDivElement | null>(null)
+  const dismissIntro = useCallback(() => setShowIntro(false), [])
+  const pageLabel = allNavLinks.find(l => location.pathname.startsWith(l.to))?.label || 'Dashboard'
 
   async function fetchCompanyName(userId: string, isActive: () => boolean = () => true) {
     try {
@@ -165,7 +169,7 @@ export default function Layout() {
   }
 
   return (
-    <div className="flex min-h-dvh bg-gray-100">
+    <div className="flex min-h-dvh bg-gray-100 md:pl-64">
       {/* Mobile Menu Overlay */}
       {isMobileMenuOpen && (
         <div 
@@ -176,10 +180,10 @@ export default function Layout() {
 
       {/* Sidebar */}
       <aside className={`
-        fixed md:static inset-y-0 left-0 z-50 w-64 bg-gray-800 text-white flex flex-col py-6 px-4 transform transition-transform duration-300 ease-in-out pt-[max(1.5rem,env(safe-area-inset-top))] pb-[max(1.5rem,env(safe-area-inset-bottom))]
+        fixed inset-y-0 left-0 z-50 flex h-dvh w-64 flex-col bg-gray-800 px-4 py-6 text-white transform transition-transform duration-300 ease-in-out pt-[max(1.5rem,env(safe-area-inset-top))] pb-[max(1.5rem,env(safe-area-inset-bottom))]
         ${isMobileMenuOpen ? 'translate-x-0' : '-translate-x-full md:translate-x-0'}
       `}>
-        <div className="mb-8 flex items-center gap-3 px-2">
+        <div className="mb-8 flex shrink-0 items-center gap-3 px-2">
           <span className="text-3xl font-bold">🛠️</span>
           <div className="flex flex-col leading-tight">
             <span className="text-xl font-bold tracking-wide">Smarter Tracks Admin</span>
@@ -188,7 +192,7 @@ export default function Layout() {
             </span>
           </div>
         </div>
-        <nav className="flex-1">
+        <nav className="min-h-0 flex-1 overflow-y-auto">
           <ul className="space-y-2">
             {allNavLinks
               .filter(link => !link.adminOnly || userRole === 'admin' || userRole === 'superadmin')
@@ -207,11 +211,11 @@ export default function Layout() {
             ))}
           </ul>
         </nav>
-        <div className="mt-auto pt-8 border-t border-gray-700">
-          <div className="flex items-center gap-3 px-2">
-            <span className="inline-block w-10 h-10 rounded-full bg-gray-600 flex items-center justify-center text-xl">👤</span>
-            <div>
-              <div className="font-semibold text-sm md:text-base">{user?.email || 'Loading...'}</div>
+        <div className="mt-4 shrink-0 border-t border-gray-700 pt-4">
+          <div className="flex min-w-0 items-center gap-3 px-2">
+            <span className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-gray-600 text-xl">👤</span>
+            <div className="min-w-0">
+              <div className="truncate font-semibold text-sm md:text-base">{user?.email || 'Loading...'}</div>
               <button
                 onClick={handleLogout}
                 className="text-sm text-gray-300 hover:text-white"
@@ -224,26 +228,28 @@ export default function Layout() {
       </aside>
 
       {/* Main Area */}
-      <div className="flex-1 flex flex-col min-h-dvh min-w-0 md:ml-0">
+      <div className="flex min-h-dvh min-w-0 flex-1 flex-col">
         {/* Header */}
-        <header className="bg-white shadow flex items-center px-4 md:px-8 min-h-16 justify-between pt-[env(safe-area-inset-top)] sticky top-0 z-30">
-          {/* Mobile Menu Button */}
-          <button
-            onClick={() => setIsMobileMenuOpen(!isMobileMenuOpen)}
-            className="md:hidden p-2 rounded-md text-gray-500 hover:text-gray-700 focus:outline-none focus:ring-2 focus:ring-inset focus:ring-indigo-500"
-          >
-            <svg className="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 6h16M4 12h16M4 18h16" />
-            </svg>
-          </button>
-          
-          <div className="flex items-center gap-2 md:gap-4 flex-1 md:flex-none">
-            <h1 className="text-lg md:text-xl font-bold text-gray-900 truncate">{allNavLinks.find(l => location.pathname.startsWith(l.to))?.label || 'Dashboard'}</h1>
-            <span className="hidden md:inline ml-4 text-gray-400">|</span>
-            <span className="hidden md:inline text-gray-500">Smarter Tracks - Tool Tracking System</span>
-          </div>
-          
-          <div className="relative" ref={profileMenuRef}>
+        <header className="sticky top-0 z-30 bg-white shadow pt-[env(safe-area-inset-top)]">
+          <div className="grid min-h-14 grid-cols-[2.75rem_1fr_2.75rem] items-center gap-2 px-4 md:min-h-16 md:grid-cols-[1fr_auto_1fr] md:px-8">
+            <div className="flex min-w-0 items-center">
+              <button
+                onClick={() => setIsMobileMenuOpen(!isMobileMenuOpen)}
+                className="md:hidden p-2 rounded-md text-gray-500 hover:text-gray-700 focus:outline-none focus:ring-2 focus:ring-inset focus:ring-indigo-500"
+                aria-label="Open menu"
+              >
+                <svg className="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 6h16M4 12h16M4 18h16" />
+                </svg>
+              </button>
+              <h1 className="hidden truncate text-lg font-bold text-gray-900 md:block">{pageLabel}</h1>
+            </div>
+
+            <p className="text-center text-lg font-extrabold tracking-tight text-gray-900 md:px-4 md:text-2xl lg:text-3xl">
+              Smarter Tracks
+            </p>
+
+            <div className="relative justify-self-end" ref={profileMenuRef}>
             <button
               onClick={() => setIsProfileMenuOpen(!isProfileMenuOpen)}
               className="inline-flex items-center justify-center w-9 h-9 rounded-full bg-gray-200 text-lg hover:bg-gray-300 focus:outline-none focus:ring-2 focus:ring-indigo-500"
@@ -269,7 +275,9 @@ export default function Layout() {
                 </button>
               </div>
             )}
+            </div>
           </div>
+          <p className="px-4 pb-2 text-center text-sm font-semibold text-gray-600 md:hidden">{pageLabel}</p>
         </header>
 
         {/* Main Content */}
@@ -290,6 +298,7 @@ export default function Layout() {
           </div>
         </main>
       </div>
+      {showIntro && <BrandIntro onDone={dismissIntro} />}
     </div>
   )
 } 
