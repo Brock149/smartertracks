@@ -42,7 +42,6 @@ export default function HomeScreen({ navigation }: HomeScreenProps) {
   const [myToolsWithIssuesCount, setMyToolsWithIssuesCount] = useState(0);
   const [companyToolsCount, setCompanyToolsCount] = useState(0);
   const [groupsCount, setGroupsCount] = useState(0);
-  const [userName, setUserName] = useState('');
   const [loading, setLoading] = useState(true);
   const [recentTransfers, setRecentTransfers] = useState<RecentTransfer[]>([]);
   const [loadingRecent, setLoadingRecent] = useState(true);
@@ -52,24 +51,6 @@ export default function HomeScreen({ navigation }: HomeScreenProps) {
 
   const RECENT_DAYS = 14;
   const RECENT_LIMIT = 20;
-
-  const fetchUserName = useCallback(async () => {
-    if (!user?.id) return;
-    try {
-      const { data, error } = await supabase
-        .from('users')
-        .select('name')
-        .eq('id', user.id)
-        .single();
-      if (error) {
-        console.error('Error fetching user name:', error);
-        return;
-      }
-      setUserName(data?.name || '');
-    } catch (error) {
-      console.error('Error fetching user name:', error);
-    }
-  }, [user?.id]);
 
   const fetchCounts = useCallback(async () => {
     if (!user?.id) return;
@@ -224,16 +205,14 @@ export default function HomeScreen({ navigation }: HomeScreenProps) {
 
   useEffect(() => {
     fetchCounts();
-    fetchUserName();
     fetchRecentTransfers(true);
-  }, [fetchCounts, fetchRecentTransfers, fetchUserName]);
+  }, [fetchCounts, fetchRecentTransfers]);
 
   useFocusEffect(
     useCallback(() => {
       fetchCounts();
-      fetchUserName();
       fetchRecentTransfers(true);
-    }, [fetchCounts, fetchRecentTransfers, fetchUserName])
+    }, [fetchCounts, fetchRecentTransfers])
   );
 
   const handleAccountPress = () => {
@@ -256,14 +235,12 @@ export default function HomeScreen({ navigation }: HomeScreenProps) {
     });
   };
 
-  const displayName = userName || 'Account';
-
   return (
     <SafeAreaView style={styles.container} edges={['top', 'left', 'right']}>
       <View style={styles.header}>
         <View style={styles.headerSpacer} />
         <View style={styles.headerTitleContainer}>
-          <Text style={styles.title}>{displayName}</Text>
+          <Text style={styles.title}>Smarter Tracks</Text>
           <Text style={styles.subtitle}>Your tool overview</Text>
         </View>
         <TouchableOpacity style={styles.accountButton} onPress={handleAccountPress}>

@@ -418,7 +418,7 @@ export default function AccountScreen() {
               </View>
               <View style={styles.infoContent}>
                 <Text style={styles.infoLabel}>Platform</Text>
-                <Text style={styles.infoValue}>SASI Tool Tracker</Text>
+                <Text style={styles.infoValue}>Smarter Tracks</Text>
               </View>
             </View>
           </View>

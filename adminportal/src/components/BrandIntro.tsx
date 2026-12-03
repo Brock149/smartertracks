@@ -8,7 +8,7 @@ export default function BrandIntro({ onDone }: BrandIntroProps) {
   const [leaving, setLeaving] = useState(false)
 
   useEffect(() => {
-    const visibleFor = 1000
+    const visibleFor = 1150
     const fadeFor = 250
     const fadeTimer = window.setTimeout(() => setLeaving(true), visibleFor)
     const doneTimer = window.setTimeout(onDone, visibleFor + fadeFor)
@@ -28,7 +28,7 @@ export default function BrandIntro({ onDone }: BrandIntroProps) {
         alt=""
         className="h-24 w-24 object-contain md:h-32 md:w-32 motion-safe:animate-brand-zoom"
       />
-      <p className="mt-4 text-center text-3xl font-extrabold tracking-tight text-gray-900 md:text-5xl motion-safe:animate-brand-name">
+      <p className="mt-4 text-center text-3xl font-extrabold tracking-tight text-gray-900 md:text-5xl max-md:motion-safe:animate-brand-name-mobile md:motion-safe:animate-brand-name">
         Smarter Tracks
       </p>
     </div>

@@ -48,7 +48,7 @@ export default function LoginScreen({ navigation }: LoginScreenProps) {
       >
         <View style={styles.content}>
           <View style={styles.header}>
-            <Text style={styles.title}>SASI Tool Tracker</Text>
+            <Text style={styles.title}>Smarter Tracks</Text>
             <Text style={styles.subtitle}>Sign in to your account</Text>
           </View>
 

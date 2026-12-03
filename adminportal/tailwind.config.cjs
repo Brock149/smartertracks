@@ -16,10 +16,17 @@ module.exports = {
           '45%': { opacity: '0', transform: 'translateY(8px)' },
           '100%': { opacity: '1', transform: 'translateY(0)' },
         },
+        'brand-name-mobile': {
+          '0%': { opacity: '0', transform: 'translateY(6px)' },
+          '9%': { opacity: '0', transform: 'translateY(6px)' },
+          '32%': { opacity: '1', transform: 'translateY(0)' },
+          '100%': { opacity: '1', transform: 'translateY(0)' },
+        },
       },
       animation: {
         'brand-zoom': 'brand-zoom 0.7s ease-out both',
         'brand-name': 'brand-name 0.9s ease-out both',
+        'brand-name-mobile': 'brand-name-mobile 0.9s ease-out both',
       },
     },
   },

@@ -479,8 +479,9 @@ $$;
 ALTER FUNCTION "public"."create_tool_with_checklist"("p_number" "text", "p_name" "text", "p_description" "text", "p_photo_url" "text", "p_company_id" "uuid", "p_checklist" "jsonb") OWNER TO "postgres";
 
 
-CREATE OR REPLACE FUNCTION "public"."create_tool_with_checklist"("p_number" "text", "p_name" "text", "p_description" "text", "p_photo_url" "text", "p_company_id" "uuid", "p_checklist" "jsonb", "p_location" "text" DEFAULT NULL::"text") RETURNS "uuid"
+CREATE OR REPLACE FUNCTION "public"."create_tool_with_checklist"("p_number" "text", "p_name" "text", "p_description" "text", "p_photo_url" "text", "p_company_id" "uuid", "p_checklist" "jsonb", "p_location" "text" DEFAULT NULL::"text", "p_owner_id" "uuid" DEFAULT NULL::"uuid", "p_owner_specified" boolean DEFAULT false) RETURNS "uuid"
     LANGUAGE "plpgsql" SECURITY DEFINER
+    SET "search_path" TO 'public'
     AS $$
 declare
     v_tool_id uuid;
@@ -490,6 +491,7 @@ declare
     v_use_default_owner boolean;
     v_final_owner_id uuid;
     v_final_location text;
+    v_notes text;
 begin
     select
         default_owner_id,
@@ -504,11 +506,21 @@ begin
     from company_settings
     where company_id = p_company_id;
 
-    v_final_owner_id := case
-        when v_use_default_owner and v_default_owner_id is not null
-        then v_default_owner_id
-        else null
-    end;
+    if p_owner_specified then
+        if p_owner_id is not null and not exists (
+            select 1 from users
+            where id = p_owner_id and company_id = p_company_id
+        ) then
+            raise exception 'Owner is not in this company';
+        end if;
+        v_final_owner_id := p_owner_id;
+    else
+        v_final_owner_id := case
+            when v_use_default_owner and v_default_owner_id is not null
+            then v_default_owner_id
+            else null
+        end;
+    end if;
 
     -- An explicitly provided location (from the create-tool UI) always wins
     -- over the company's toggle-based default.
@@ -533,6 +545,16 @@ begin
     end if;
 
     if v_final_owner_id is not null or v_final_location is not null then
+        v_notes := case
+            when v_final_owner_id is not null
+                 and v_use_default_owner
+                 and v_final_owner_id = v_default_owner_id
+                then 'Initial assignment from system to default owner'
+            when v_final_owner_id is not null
+                then 'Initial assignment on create'
+            else 'Initial assignment from system'
+        end;
+
         insert into tool_transactions (
             tool_id,
             from_user_id,
@@ -547,11 +569,7 @@ begin
             v_final_owner_id,
             normalize_location(p_company_id, coalesce(v_final_location, 'Not specified')),
             'N/A',
-            'Initial assignment from system' ||
-            case
-                when v_final_owner_id is not null then ' to default owner'
-                else ''
-            end,
+            v_notes,
             p_company_id
         );
     end if;
@@ -561,7 +579,7 @@ end;
 $$;
 
 
-ALTER FUNCTION "public"."create_tool_with_checklist"("p_number" "text", "p_name" "text", "p_description" "text", "p_photo_url" "text", "p_company_id" "uuid", "p_checklist" "jsonb", "p_location" "text") OWNER TO "postgres";
+ALTER FUNCTION "public"."create_tool_with_checklist"("p_number" "text", "p_name" "text", "p_description" "text", "p_photo_url" "text", "p_company_id" "uuid", "p_checklist" "jsonb", "p_location" "text", "p_owner_id" "uuid", "p_owner_specified" boolean) OWNER TO "postgres";
 
 
 CREATE OR REPLACE FUNCTION "public"."delete_location_alias"("p_alias_id" "uuid") RETURNS "json"
@@ -832,6 +850,256 @@ $$;
 
 
 ALTER FUNCTION "public"."detach_tracker_from_tool"("p_tool_id" "uuid") OWNER TO "postgres";
+
+
+CREATE OR REPLACE FUNCTION "public"."duplicate_tools"("p_source_tool_id" "uuid", "p_company_id" "uuid", "p_actor_id" "uuid", "p_actor_name" "text", "p_copies" "jsonb", "p_location" "text" DEFAULT NULL::"text") RETURNS "jsonb"
+    LANGUAGE "plpgsql" SECURITY DEFINER
+    SET "search_path" TO 'public'
+    AS $_$
+declare
+    v_source tools%rowtype;
+    v_base text;
+    v_max integer;
+    v_next integer;
+    v_qty integer;
+    v_owner_ids uuid[] := '{}'::uuid[];
+    v_item jsonb;
+    v_owner_text text;
+    v_owner_id uuid;
+    v_owner_name text;
+    v_candidate text;
+    v_tool_id uuid;
+    v_inserted boolean;
+    v_attempt integer;
+    v_location text;
+    v_created jsonb := '[]'::jsonb;
+    v_owner_count integer;
+    v_details text;
+    v_mode text;
+    v_limit integer;
+    v_count integer;
+    i integer;
+begin
+    if p_copies is null or jsonb_typeof(p_copies) <> 'array' then
+        raise exception 'Copies must be a list';
+    end if;
+
+    v_qty := jsonb_array_length(p_copies);
+    if v_qty < 1 or v_qty > 200 then
+        raise exception 'Quantity must be between 1 and 200';
+    end if;
+
+    select * into v_source
+    from tools
+    where id = p_source_tool_id
+      and company_id = p_company_id
+      and is_deleted is not true;
+
+    if not found then
+        raise exception 'Tool not found';
+    end if;
+
+    for v_item in select value from jsonb_array_elements(p_copies)
+    loop
+        v_owner_text := v_item->>'owner_id';
+        v_owner_id := null;
+        if v_owner_text is not null and btrim(v_owner_text) <> '' and lower(btrim(v_owner_text)) <> 'null' then
+            begin
+                v_owner_id := v_owner_text::uuid;
+            exception when invalid_text_representation then
+                raise exception 'Invalid owner id';
+            end;
+            if not exists (
+                select 1 from users
+                where id = v_owner_id and company_id = p_company_id
+            ) then
+                raise exception 'Owner is not in this company';
+            end if;
+        end if;
+        v_owner_ids := array_append(v_owner_ids, v_owner_id);
+    end loop;
+
+    -- Keep numbering stable if two admins duplicate at the same time.
+    perform pg_advisory_xact_lock(hashtext(p_company_id::text || ':duplicate-tools')::bigint);
+
+    select enforcement_mode, tool_limit
+      into v_mode, v_limit
+    from companies
+    where id = p_company_id;
+
+    if v_mode = 'enforce' and v_limit is not null then
+        select count(*)::int into v_count
+        from tools
+        where company_id = p_company_id;
+
+        if v_count + v_qty > v_limit then
+            raise exception 'Tool limit reached (% of %). This batch of % would exceed it.', v_count, v_limit, v_qty;
+        end if;
+    end if;
+
+    -- Same rule as the admin preview: strip a trailing " #123" from the name.
+    v_base := btrim(regexp_replace(btrim(coalesce(v_source.name, '')), '[[:space:]]+#[[:digit:]]+$', ''));
+    if v_base = '' then
+        v_base := 'Tool';
+    end if;
+
+    select coalesce(max(substring(t.number from length(v_base) + 3)::integer), 0)
+      into v_max
+    from tools t
+    where t.company_id = p_company_id
+      and t.is_deleted is not true
+      and length(t.number) > length(v_base) + 2
+      and substring(t.number from 1 for length(v_base)) = v_base
+      and substring(t.number from length(v_base) + 1 for 2) = ' #'
+      and substring(t.number from length(v_base) + 3) ~ '^[0-9]{1,9}$';
+
+    v_next := v_max + 1;
+
+    if p_location is not null and btrim(p_location) <> '' then
+        v_location := btrim(p_location);
+    else
+        select tx.location into v_location
+        from tool_transactions tx
+        where tx.tool_id = p_source_tool_id
+        order by tx.timestamp desc nulls last, tx.created_at desc
+        limit 1;
+
+        if v_location is null or btrim(v_location) = '' then
+            v_location := 'Not specified';
+        end if;
+    end if;
+    v_location := normalize_location(p_company_id, v_location);
+
+    for i in 1..v_qty loop
+        v_owner_id := v_owner_ids[i];
+        v_inserted := false;
+
+        for v_attempt in 1..30 loop
+            v_candidate := v_base || ' #' || v_next;
+            begin
+                insert into tools (
+                    number,
+                    name,
+                    description,
+                    photo_url,
+                    company_id,
+                    current_owner,
+                    estimated_cost,
+                    include_in_global_search,
+                    tracker_required
+                ) values (
+                    v_candidate,
+                    v_source.name,
+                    v_source.description,
+                    v_source.photo_url,
+                    p_company_id,
+                    v_owner_id,
+                    v_source.estimated_cost,
+                    coalesce(v_source.include_in_global_search, true),
+                    coalesce(v_source.tracker_required, false)
+                )
+                returning id into v_tool_id;
+
+                v_inserted := true;
+                v_next := v_next + 1;
+                exit;
+            exception when unique_violation then
+                v_next := v_next + 1;
+            end;
+        end loop;
+
+        if not v_inserted then
+            raise exception 'Could not find a free tool number';
+        end if;
+
+        insert into tool_checklists (tool_id, item_name, required, company_id)
+        select v_tool_id, item_name, required, company_id
+        from tool_checklists
+        where tool_id = p_source_tool_id;
+
+        insert into tool_images (tool_id, image_url, company_id, is_primary, thumb_url)
+        select v_tool_id, image_url, company_id, is_primary, thumb_url
+        from tool_images
+        where tool_id = p_source_tool_id;
+
+        v_owner_name := null;
+        if v_owner_id is not null then
+            select name into v_owner_name from users where id = v_owner_id;
+        end if;
+
+        insert into tool_transactions (
+            tool_id,
+            from_user_id,
+            to_user_id,
+            location,
+            stored_at,
+            notes,
+            company_id,
+            suppress_activity_feed
+        ) values (
+            v_tool_id,
+            null,
+            v_owner_id,
+            v_location,
+            'N/A',
+            'Initial assignment on create (duplicate)',
+            p_company_id,
+            true
+        );
+
+        v_created := v_created || jsonb_build_array(jsonb_build_object(
+            'tool_id', v_tool_id,
+            'number', v_candidate,
+            'name', v_source.name,
+            'owner_id', v_owner_id,
+            'owner_name', v_owner_name
+        ));
+    end loop;
+
+    select count(distinct (item->>'owner_id'))::int
+      into v_owner_count
+    from jsonb_array_elements(v_created) item
+    where coalesce(item->>'owner_id', '') <> '';
+
+    v_details := coalesce(nullif(btrim(p_actor_name), ''), 'An admin')
+        || ' duplicated ' || v_source.name
+        || ' ' || v_qty || ' times, assigned tools to '
+        || coalesce(v_owner_count, 0) || ' users.';
+
+    insert into company_events (
+        company_id,
+        event_type,
+        actor_id,
+        actor_name,
+        target_type,
+        target_id,
+        target_label,
+        details,
+        payload
+    ) values (
+        p_company_id,
+        'tools_duplicated',
+        p_actor_id,
+        coalesce(nullif(btrim(p_actor_name), ''), 'An admin'),
+        'tool',
+        p_source_tool_id,
+        v_source.name,
+        v_details,
+        v_created
+    );
+
+    return jsonb_build_object(
+        'count', v_qty,
+        'owner_count', coalesce(v_owner_count, 0),
+        'source_name', v_source.name,
+        'details', v_details,
+        'tools', v_created
+    );
+end;
+$_$;
+
+
+ALTER FUNCTION "public"."duplicate_tools"("p_source_tool_id" "uuid", "p_company_id" "uuid", "p_actor_id" "uuid", "p_actor_name" "text", "p_copies" "jsonb", "p_location" "text") OWNER TO "postgres";
 
 
 CREATE OR REPLACE FUNCTION "public"."enforce_company_active"() RETURNS "trigger"
@@ -1244,7 +1512,7 @@ BEGIN
 
   IF v_q = '' THEN
     SELECT
-      (SELECT count(*) FROM tool_transactions) +
+      (SELECT count(*) FROM tool_transactions WHERE suppress_activity_feed = false) +
       (SELECT count(*) FROM company_events)
     INTO v_total;
 
@@ -1270,10 +1538,12 @@ BEGIN
           NULL::text AS event_type,
           NULL::text AS actor_name,
           NULL::text AS target_label,
-          NULL::text AS details
+          NULL::text AS details,
+          NULL::jsonb AS payload
         FROM (
           SELECT *
           FROM tool_transactions
+          WHERE suppress_activity_feed = false
           ORDER BY "timestamp" DESC NULLS LAST, id DESC
           LIMIT v_need
         ) tx
@@ -1303,7 +1573,8 @@ BEGIN
           e.event_type,
           e.actor_name,
           e.target_label,
-          e.details
+          e.details,
+          e.payload
         FROM (
           SELECT *
           FROM company_events
@@ -1333,26 +1604,31 @@ BEGIN
     SELECT tx.id
     FROM tool_transactions tx
     JOIN tools t ON t.id = tx.tool_id
-    WHERE lower(t.name) LIKE v_like ESCAPE '\'
+    WHERE tx.suppress_activity_feed = false
+      AND lower(t.name) LIKE v_like ESCAPE '\'
     UNION
     SELECT tx.id
     FROM tool_transactions tx
     JOIN tools t ON t.id = tx.tool_id
-    WHERE lower(t.number) LIKE v_like ESCAPE '\'
+    WHERE tx.suppress_activity_feed = false
+      AND lower(t.number) LIKE v_like ESCAPE '\'
     UNION
     SELECT tx.id
     FROM tool_transactions tx
     JOIN users u ON u.id = tx.from_user_id
-    WHERE lower(u.name) LIKE v_like ESCAPE '\'
+    WHERE tx.suppress_activity_feed = false
+      AND lower(u.name) LIKE v_like ESCAPE '\'
     UNION
     SELECT tx.id
     FROM tool_transactions tx
     JOIN users u ON u.id = tx.to_user_id
-    WHERE lower(u.name) LIKE v_like ESCAPE '\'
+    WHERE tx.suppress_activity_feed = false
+      AND lower(u.name) LIKE v_like ESCAPE '\'
     UNION
     SELECT tx.id
     FROM tool_transactions tx
-    WHERE lower(
+    WHERE tx.suppress_activity_feed = false
+      AND lower(
       coalesce(tx.location, '') || ' ' ||
       coalesce(tx.stored_at, '') || ' ' ||
       coalesce(tx.notes, '') || ' ' ||
@@ -1385,6 +1661,7 @@ BEGIN
         ''
       )
     ) LIKE v_like ESCAPE '\'
+       OR lower(coalesce(e.payload::text, '')) LIKE v_like ESCAPE '\'
   ),
   combined AS MATERIALIZED (
     SELECT
@@ -1407,7 +1684,8 @@ BEGIN
       NULL::text AS event_type,
       NULL::text AS actor_name,
       NULL::text AS target_label,
-      NULL::text AS details
+      NULL::text AS details,
+      NULL::jsonb AS payload
     FROM tx_ids ids
     JOIN tool_transactions tx ON tx.id = ids.id
     LEFT JOIN tools t ON t.id = tx.tool_id
@@ -1434,7 +1712,8 @@ BEGIN
       e.event_type,
       e.actor_name,
       e.target_label,
-      e.details
+      e.details,
+      e.payload
     FROM ev_ids ids
     JOIN company_events e ON e.id = ids.id
   ),
@@ -1464,7 +1743,7 @@ $$;
 ALTER FUNCTION "public"."list_admin_activity_feed"("p_query" "text", "p_limit" integer, "p_offset" integer) OWNER TO "postgres";
 
 
-COMMENT ON FUNCTION "public"."list_admin_activity_feed"("p_query" "text", "p_limit" integer, "p_offset" integer) IS 'Paged admin activity feed (tool transactions + company events). Searches the full history instead of the newest 1000 rows.';
+COMMENT ON FUNCTION "public"."list_admin_activity_feed"("p_query" "text", "p_limit" integer, "p_offset" integer) IS 'Paged admin activity feed (tool transactions + company events). Duplicate-batch assignments are hidden; their detail lives on the tools_duplicated event.';
 
 
 
@@ -3175,11 +3454,16 @@ CREATE TABLE IF NOT EXISTS "public"."company_events" (
     "target_id" "uuid",
     "target_label" "text",
     "details" "text",
-    "created_at" timestamp with time zone DEFAULT "now"() NOT NULL
+    "created_at" timestamp with time zone DEFAULT "now"() NOT NULL,
+    "payload" "jsonb"
 );
 
 
 ALTER TABLE "public"."company_events" OWNER TO "postgres";
+
+
+COMMENT ON COLUMN "public"."company_events"."payload" IS 'Optional structured detail for an event. tools_duplicated stores one object per copy.';
+
 
 
 CREATE TABLE IF NOT EXISTS "public"."company_settings" (
@@ -3420,6 +3704,7 @@ CREATE TABLE IF NOT EXISTS "public"."tool_transactions" (
     "company_id" "uuid" NOT NULL,
     "batch_id" "uuid",
     "attribution" "text",
+    "suppress_activity_feed" boolean DEFAULT false NOT NULL,
     CONSTRAINT "ck_tx_company_active" CHECK ("public"."is_company_active"("company_id"))
 );
 
@@ -3428,6 +3713,10 @@ ALTER TABLE "public"."tool_transactions" OWNER TO "postgres";
 
 
 COMMENT ON COLUMN "public"."tool_transactions"."attribution" IS 'System-generated, non-editable record of how a transaction happened (tech self-claim with responsibility acknowledgment, admin override, or tech-to-tech transfer). Kept separate from the user-editable notes field.';
+
+
+
+COMMENT ON COLUMN "public"."tool_transactions"."suppress_activity_feed" IS 'When true, the row is real custody history for the tool but is omitted from the admin activity feed.';
 
 
 
@@ -3872,6 +4161,10 @@ CREATE INDEX "idx_tool_transactions_batch_id" ON "public"."tool_transactions" US
 
 
 CREATE INDEX "idx_tool_transactions_company_timestamp" ON "public"."tool_transactions" USING "btree" ("company_id", "timestamp" DESC);
+
+
+
+CREATE INDEX "idx_tool_transactions_feed_timestamp" ON "public"."tool_transactions" USING "btree" ("timestamp" DESC, "id" DESC) WHERE ("suppress_activity_feed" = false);
 
 
 
@@ -5122,9 +5415,9 @@ GRANT ALL ON FUNCTION "public"."create_tool_with_checklist"("p_number" "text", "
 
 
 
-GRANT ALL ON FUNCTION "public"."create_tool_with_checklist"("p_number" "text", "p_name" "text", "p_description" "text", "p_photo_url" "text", "p_company_id" "uuid", "p_checklist" "jsonb", "p_location" "text") TO "anon";
-GRANT ALL ON FUNCTION "public"."create_tool_with_checklist"("p_number" "text", "p_name" "text", "p_description" "text", "p_photo_url" "text", "p_company_id" "uuid", "p_checklist" "jsonb", "p_location" "text") TO "authenticated";
-GRANT ALL ON FUNCTION "public"."create_tool_with_checklist"("p_number" "text", "p_name" "text", "p_description" "text", "p_photo_url" "text", "p_company_id" "uuid", "p_checklist" "jsonb", "p_location" "text") TO "service_role";
+GRANT ALL ON FUNCTION "public"."create_tool_with_checklist"("p_number" "text", "p_name" "text", "p_description" "text", "p_photo_url" "text", "p_company_id" "uuid", "p_checklist" "jsonb", "p_location" "text", "p_owner_id" "uuid", "p_owner_specified" boolean) TO "anon";
+GRANT ALL ON FUNCTION "public"."create_tool_with_checklist"("p_number" "text", "p_name" "text", "p_description" "text", "p_photo_url" "text", "p_company_id" "uuid", "p_checklist" "jsonb", "p_location" "text", "p_owner_id" "uuid", "p_owner_specified" boolean) TO "authenticated";
+GRANT ALL ON FUNCTION "public"."create_tool_with_checklist"("p_number" "text", "p_name" "text", "p_description" "text", "p_photo_url" "text", "p_company_id" "uuid", "p_checklist" "jsonb", "p_location" "text", "p_owner_id" "uuid", "p_owner_specified" boolean) TO "service_role";
 
 
 
@@ -5155,6 +5448,12 @@ GRANT ALL ON FUNCTION "public"."delete_user"("user_id" "uuid") TO "service_role"
 GRANT ALL ON FUNCTION "public"."detach_tracker_from_tool"("p_tool_id" "uuid") TO "anon";
 GRANT ALL ON FUNCTION "public"."detach_tracker_from_tool"("p_tool_id" "uuid") TO "authenticated";
 GRANT ALL ON FUNCTION "public"."detach_tracker_from_tool"("p_tool_id" "uuid") TO "service_role";
+
+
+
+REVOKE ALL ON FUNCTION "public"."duplicate_tools"("p_source_tool_id" "uuid", "p_company_id" "uuid", "p_actor_id" "uuid", "p_actor_name" "text", "p_copies" "jsonb", "p_location" "text") FROM PUBLIC;
+GRANT ALL ON FUNCTION "public"."duplicate_tools"("p_source_tool_id" "uuid", "p_company_id" "uuid", "p_actor_id" "uuid", "p_actor_name" "text", "p_copies" "jsonb", "p_location" "text") TO "authenticated";
+GRANT ALL ON FUNCTION "public"."duplicate_tools"("p_source_tool_id" "uuid", "p_company_id" "uuid", "p_actor_id" "uuid", "p_actor_name" "text", "p_copies" "jsonb", "p_location" "text") TO "service_role";
 
 
 

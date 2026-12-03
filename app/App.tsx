@@ -1,4 +1,5 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
+import { View } from 'react-native';
 import { NavigationContainer } from '@react-navigation/native';
 import { createStackNavigator } from '@react-navigation/stack';
 import { StatusBar } from 'expo-status-bar';
@@ -7,6 +8,7 @@ import LoginScreen from './screens/LoginScreen';
 import SignupScreen from './screens/SignupScreen';
 import ForgotPasswordScreen from './screens/ForgotPasswordScreen';
 import AppNavigator from './components/AppNavigator';
+import BrandSplash from './components/BrandSplash';
 import SuspendedOverlay from './components/SuspendedOverlay';
 import ForceUpdateScreen from './screens/ForceUpdateScreen';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
@@ -32,6 +34,8 @@ function AppContent() {
   const { user, loading, suspended } = useAuth();
   const [versionCheck, setVersionCheck] = useState<VersionCheckResult | null>(null);
   const [checkingVersion, setCheckingVersion] = useState(true);
+  const [splashDone, setSplashDone] = useState(false);
+  const finishSplash = useCallback(() => setSplashDone(true), []);
 
   useEffect(() => {
     const performVersionCheck = async () => {
@@ -48,11 +52,11 @@ function AppContent() {
     performVersionCheck();
   }, []);
 
-  if (loading || checkingVersion) return null;
+  const appReady = !loading && !checkingVersion;
 
-  // Force update takes precedence over everything else
-  if (versionCheck?.forceUpdate) {
-    return (
+  let appTree: React.ReactNode = null;
+  if (appReady && versionCheck?.forceUpdate && versionCheck) {
+    appTree = (
       <NavigationContainer>
         <StatusBar style="auto" />
         <ForceUpdateScreen
@@ -63,22 +67,27 @@ function AppContent() {
         />
       </NavigationContainer>
     );
-  }
-
-  if (user && suspended) {
-    return (
+  } else if (appReady && user && suspended) {
+    appTree = (
       <NavigationContainer>
         <StatusBar style="auto" />
         <SuspendedOverlay />
       </NavigationContainer>
     );
+  } else if (appReady) {
+    appTree = (
+      <NavigationContainer>
+        <StatusBar style="auto" />
+        {user ? <AppNavigator /> : <AuthStack />}
+      </NavigationContainer>
+    );
   }
 
   return (
-    <NavigationContainer>
-      <StatusBar style="auto" />
-      {user ? <AppNavigator /> : <AuthStack />}
-    </NavigationContainer>
+    <View style={{ flex: 1 }}>
+      {appTree}
+      {!splashDone && <BrandSplash ready={appReady} onFinish={finishSplash} />}
+    </View>
   );
 }
 

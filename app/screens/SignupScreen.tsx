@@ -86,7 +86,7 @@ export default function SignupScreen({ navigation }: SignupScreenProps) {
         <View style={styles.content}>
           <View style={styles.header}>
             <Text style={styles.title}>Create Account</Text>
-            <Text style={styles.subtitle}>Join SASI Tool Tracker</Text>
+            <Text style={styles.subtitle}>Join Smarter Tracks</Text>
           </View>
 
           <View style={styles.form}>
