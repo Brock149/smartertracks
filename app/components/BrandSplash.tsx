@@ -2,9 +2,9 @@ import React, { useEffect, useRef } from 'react';
 import { Animated, StyleSheet, Text, View } from 'react-native';
 import * as SplashScreen from 'expo-splash-screen';
 
-// 80% of the admin intro in BrandIntro.tsx (visibleFor 1150, fade 250).
-const MIN_VISIBLE_MS = 920;
-const FADE_MS = 200;
+// Matches the admin intro in BrandIntro.tsx (visibleFor 1357, fade 295).
+const MIN_VISIBLE_MS = 1357;
+const FADE_MS = 295;
 
 type BrandSplashProps = {
   ready: boolean;
@@ -21,30 +21,31 @@ export default function BrandSplash({ ready, onFinish }: BrandSplashProps) {
   const hidNativeSplash = useRef(false);
 
   useEffect(() => {
-    const animation = Animated.sequence([
-      Animated.parallel([
-        Animated.timing(logoOpacity, {
-          toValue: 1,
-          duration: 220,
-          useNativeDriver: true,
-        }),
-        Animated.timing(scale, {
-          toValue: 1,
-          duration: 560,
-          useNativeDriver: true,
-        }),
-      ]),
-      Animated.parallel([
-        Animated.timing(nameOpacity, {
-          toValue: 1,
-          duration: 290,
-          useNativeDriver: true,
-        }),
-        Animated.timing(nameTranslate, {
-          toValue: 0,
-          duration: 290,
-          useNativeDriver: true,
-        }),
+    const animation = Animated.parallel([
+      Animated.timing(logoOpacity, {
+        toValue: 1,
+        duration: 290,
+        useNativeDriver: true,
+      }),
+      Animated.timing(scale, {
+        toValue: 1,
+        duration: 730,
+        useNativeDriver: true,
+      }),
+      Animated.sequence([
+        Animated.delay(80),
+        Animated.parallel([
+          Animated.timing(nameOpacity, {
+            toValue: 1,
+            duration: 280,
+            useNativeDriver: true,
+          }),
+          Animated.timing(nameTranslate, {
+            toValue: 0,
+            duration: 280,
+            useNativeDriver: true,
+          }),
+        ]),
       ]),
     ]);
     animation.start();

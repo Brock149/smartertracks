@@ -8,8 +8,8 @@ export default function BrandIntro({ onDone }: BrandIntroProps) {
   const [leaving, setLeaving] = useState(false)
 
   useEffect(() => {
-    const visibleFor = 1150
-    const fadeFor = 250
+    const visibleFor = 1357
+    const fadeFor = 295
     const fadeTimer = window.setTimeout(() => setLeaving(true), visibleFor)
     const doneTimer = window.setTimeout(onDone, visibleFor + fadeFor)
     return () => {
