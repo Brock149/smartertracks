@@ -283,6 +283,133 @@ function padPhotos(photos: string[], count: number): string[] {
   return out
 }
 
+const EMAIL_FONT = "-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif"
+
+function reportDates(now: Date): { fileDate: string; displayDate: string; shortDate: string } {
+  const displayDate = new Intl.DateTimeFormat('en-US', {
+    timeZone: REPORT_TIMEZONE,
+    month: 'long',
+    day: 'numeric',
+    year: 'numeric',
+  }).format(now)
+  const shortDate = new Intl.DateTimeFormat('en-US', {
+    timeZone: REPORT_TIMEZONE,
+    month: 'short',
+    day: 'numeric',
+    year: 'numeric',
+  }).format(now)
+  return { fileDate: easternDate(now), displayDate, shortDate }
+}
+
+function formatCount(n: number): string {
+  return Math.round(n).toLocaleString('en-US')
+}
+
+function cadenceLabel(frequency: string | null | undefined): string {
+  return frequency === 'monthly' ? 'Monthly' : 'Weekly'
+}
+
+const EMAIL_TEXT = `font-family:${EMAIL_FONT};color:#111827;`
+
+function statTable(stats: { value: string; label: string }[]): string {
+  const n = Math.max(1, stats.length)
+  const gap = n > 1 ? 2 : 0
+  const cell = n > 1 ? Math.floor((100 - gap * (n - 1)) / n) : 100
+  const cells = stats.map((s, i) => {
+    const spacer = i > 0 ? `<td width="${gap}%"></td>` : ''
+    return `${spacer}<td width="${cell}%" valign="top" style="background:#f8fafc;border:1px solid #e5e7eb;border-radius:8px;padding:16px 8px;text-align:center;">
+      <div style="${EMAIL_TEXT}font-size:22px;line-height:1.15;font-weight:700;">${escapeHtml(s.value)}</div>
+      <div style="margin-top:6px;${EMAIL_TEXT}font-size:15px;line-height:1.35;">${escapeHtml(s.label)}</div>
+    </td>`
+  }).join('')
+  return `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin:20px 0 4px;"><tr>${cells}</tr></table>`
+}
+
+function locationTable(
+  locations: { name: string; count: number }[],
+  extraLocations: number
+): string {
+  if (locations.length === 0) return ''
+  const rows = locations.map((loc) => `<tr>
+      <td style="padding:10px 12px 10px 0;border-bottom:1px solid #e5e7eb;${EMAIL_TEXT}font-size:15px;line-height:1.4;">${escapeHtml(loc.name)}</td>
+      <td align="right" width="72" style="padding:10px 0;border-bottom:1px solid #e5e7eb;${EMAIL_TEXT}font-size:15px;line-height:1.4;font-weight:700;">${escapeHtml(formatCount(loc.count))}</td>
+    </tr>`).join('')
+  const more = extraLocations > 0
+    ? `<p style="margin:10px 0 0;${EMAIL_TEXT}font-size:15px;line-height:1.45;">Plus ${formatCount(extraLocations)} more in the attached spreadsheet.</p>`
+    : ''
+  return `<p style="margin:26px 0 8px;${EMAIL_TEXT}font-size:16px;line-height:1.3;font-weight:700;">Largest locations</p>
+    <table role="presentation" width="100%" cellpadding="0" cellspacing="0">
+      <tr>
+        <td style="padding:8px 12px 8px 0;border-bottom:2px solid #e5e7eb;${EMAIL_TEXT}font-size:15px;font-weight:700;">Location</td>
+        <td align="right" width="72" style="padding:8px 0;border-bottom:2px solid #e5e7eb;${EMAIL_TEXT}font-size:15px;font-weight:700;">Tools</td>
+      </tr>
+      ${rows}
+    </table>
+    ${more}`
+}
+
+/** Table-based HTML so the snapshot stays readable in Gmail and Outlook. attachmentHtml is trusted copy. */
+function buildSnapshotEmail(opts: {
+  preheader: string
+  cadence: string
+  title: string
+  companyName: string
+  displayDate: string
+  stats: { value: string; label: string }[]
+  locations?: { name: string; count: number }[]
+  extraLocations?: number
+  attachmentHtml: string
+}): string {
+  const company = escapeHtml(opts.companyName)
+  const title = escapeHtml(opts.title)
+  return `<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>${title} — ${company}</title>
+</head>
+<body style="margin:0;padding:0;background:#f3f4f6;">
+  <div style="display:none;max-height:0;overflow:hidden;mso-hide:all;font-size:1px;line-height:1px;color:#f3f4f6;">${escapeHtml(opts.preheader)}</div>
+  <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#f3f4f6;">
+    <tr>
+      <td align="center" style="padding:24px 12px;">
+        <table role="presentation" width="600" cellpadding="0" cellspacing="0" style="width:600px;max-width:600px;background:#ffffff;border:1px solid #e5e7eb;border-radius:12px;">
+          <tr>
+            <td style="background:#2563eb;padding:20px 28px;">
+              <p style="margin:0;font-family:${EMAIL_FONT};font-size:13px;line-height:1.3;letter-spacing:0.08em;text-transform:uppercase;color:#ffffff;font-weight:700;">Smarter Tracks</p>
+              <p style="margin:6px 0 0;font-family:${EMAIL_FONT};font-size:20px;line-height:1.3;color:#ffffff;font-weight:700;">${escapeHtml(opts.cadence)} snapshot</p>
+            </td>
+          </tr>
+          <tr>
+            <td style="padding:28px 28px 8px;">
+              <p style="margin:0;${EMAIL_TEXT}font-size:20px;line-height:1.3;font-weight:700;">${title}</p>
+              <p style="margin:8px 0 0;${EMAIL_TEXT}font-size:16px;line-height:1.4;font-weight:700;">${company}</p>
+              <p style="margin:2px 0 0;${EMAIL_TEXT}font-size:16px;line-height:1.4;">As of ${escapeHtml(opts.displayDate)}</p>
+              ${statTable(opts.stats)}
+              ${locationTable(opts.locations || [], opts.extraLocations || 0)}
+              <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin:24px 0 8px;">
+                <tr>
+                  <td style="background:#f8fafc;border:1px solid #e5e7eb;border-radius:8px;padding:14px 16px;">
+                    <p style="margin:0;${EMAIL_TEXT}font-size:15px;line-height:1.5;"><strong>Full list attached.</strong> ${opts.attachmentHtml}</p>
+                  </td>
+                </tr>
+              </table>
+            </td>
+          </tr>
+          <tr>
+            <td style="padding:8px 28px 24px;">
+              <p style="margin:0;padding-top:16px;border-top:1px solid #e5e7eb;${EMAIL_TEXT}font-size:15px;line-height:1.5;">Sent automatically by Smarter Tracks.</p>
+            </td>
+          </tr>
+        </table>
+      </td>
+    </tr>
+  </table>
+</body>
+</html>`
+}
+
 async function getActiveCompanyName(
   admin: ReturnType<typeof createClient>,
   companyId: string
@@ -402,38 +529,44 @@ async function exportPersonal(
   })
 
   const colWidths = [22, 26, 8, 28, 16, 22, 22, 12, ...Array(photoCount).fill(44)]
-  const dateLabel = new Date().toISOString().slice(0, 10)
-  const filename = `${slugify(companyName) || 'company'}-personal-tool-inventory-${dateLabel}.xlsx`
+  const now = new Date()
+  const dates = reportDates(now)
+  const filename = `${slugify(companyName) || 'company'}-personal-tool-inventory-${dates.fileDate}.xlsx`
   const contentBase64 = buildXlsxBase64({
     sheetName: 'Personal Tools',
     header,
     rows,
     colWidths,
     photoColStart: fixed.length,
-    metaLines: [`Company: ${companyName}`, `Generated: ${dateLabel}`],
+    metaLines: [`Company: ${companyName}`, `Generated: ${dates.displayDate}`],
   })
 
   const totalTools = tools.length
   const lentCount = tools.filter((t) => t.holder_type === 'lent').length
   const employeesWithTools = new Set(tools.map((t) => t.owner_id)).size
-  const html = `
-    <div style="font-family:-apple-system,Helvetica,Arial,sans-serif;color:#1f2937;">
-      <h2 style="margin:0 0 6px;">${escapeHtml(companyName)} — Personal Tool Inventory</h2>
-      <p style="margin:0 0 2px;color:#6b7280;">${escapeHtml(companyName)}</p>
-      <p style="margin:0 0 16px;color:#6b7280;">As of ${escapeHtml(dateLabel)}</p>
-      <p style="margin:0 0 12px;">
-        <strong>${totalTools}</strong> tool${totalTools !== 1 ? 's' : ''} across
-        <strong>${employeesWithTools}</strong> employee${employeesWithTools !== 1 ? 's' : ''}${
-    lentCount > 0 ? ` &middot; <strong>${lentCount}</strong> currently lent out` : ''
-  }.
-      </p>
-      <p style="margin:0 0 12px;">The full itemized list is attached as an Excel spreadsheet (.xlsx) with built-in sort &amp; filter. Each photo has its own column with a clickable link.</p>
-      <p style="margin:16px 0 0;font-size:12px;color:#9ca3af;">Automated inventory report generated by SmarterTracks.</p>
-    </div>`
+  const stats = [
+    { value: formatCount(totalTools), label: 'Tools tracked' },
+    { value: formatCount(employeesWithTools), label: employeesWithTools === 1 ? 'Employee' : 'Employees' },
+  ]
+  if (lentCount > 0) stats.push({ value: formatCount(lentCount), label: 'Lent out' })
+
+  const preheader = lentCount > 0
+    ? `${formatCount(totalTools)} personal tools across ${formatCount(employeesWithTools)} employees. ${formatCount(lentCount)} lent out. Full spreadsheet attached.`
+    : `${formatCount(totalTools)} personal tools across ${formatCount(employeesWithTools)} employees. Full spreadsheet attached.`
+
+  const html = buildSnapshotEmail({
+    preheader,
+    cadence: cadenceLabel(company.auto_export_frequency),
+    title: 'Personal tool inventory',
+    companyName,
+    displayDate: dates.displayDate,
+    stats,
+    attachmentHtml: 'Each photo is a clickable link, and Excel sort and filter are already turned on.',
+  })
 
   const sent = await sendReport({
     recipients,
-    subject: `${companyName} — Personal Tool Inventory — ${dateLabel}`,
+    subject: `${companyName} — Personal Tool Inventory — ${dates.shortDate}`,
     html,
     filename,
     contentBase64,
@@ -537,8 +670,9 @@ async function exportCompanyTools(
   })
 
   const colWidths = [22, 18, 8, 28, 36, 22, 10, 12, ...Array(photoCount).fill(44)]
-  const dateLabel = new Date().toISOString().slice(0, 10)
-  const filename = `${slugify(companyName) || 'company'}-company-tool-inventory-${dateLabel}.xlsx`
+  const now = new Date()
+  const dates = reportDates(now)
+  const filename = `${slugify(companyName) || 'company'}-company-tool-inventory-${dates.fileDate}.xlsx`
   const contentBase64 = buildXlsxBase64({
     sheetName: 'Company Tools',
     header,
@@ -546,33 +680,45 @@ async function exportCompanyTools(
     colWidths,
     photoColStart: fixed.length,
     currencyCols: [6],
-    metaLines: [`Company: ${companyName}`, `Generated: ${dateLabel}`],
+    metaLines: [`Company: ${companyName}`, `Generated: ${dates.displayDate}`],
   })
 
   const totalTools = tools.length
-  const locationCount = new Set(
-    tools.map((t) => (locByTool.get(t.id)?.location || 'No Location').trim().toLowerCase())
-  ).size
-  const totalValue = tools.reduce((sum, t) => sum + (t.estimated_cost || 0), 0)
-  const unassigned = tools.filter((t) => !t.current_owner).length
-  const html = `
-    <div style="font-family:-apple-system,Helvetica,Arial,sans-serif;color:#1f2937;">
-      <h2 style="margin:0 0 6px;">Company Tool Inventory</h2>
-      <p style="margin:0 0 2px;color:#6b7280;">${escapeHtml(companyName)}</p>
-      <p style="margin:0 0 16px;color:#6b7280;">As of ${escapeHtml(dateLabel)}</p>
-      <p style="margin:0 0 12px;">
-        <strong>${totalTools}</strong> tool${totalTools !== 1 ? 's' : ''} across
-        <strong>${locationCount}</strong> location${locationCount !== 1 ? 's' : ''}${
-    totalValue > 0 ? ` &middot; est. value <strong>$${totalValue.toLocaleString()}</strong>` : ''
-  }${unassigned > 0 ? ` &middot; <strong>${unassigned}</strong> unassigned` : ''}.
-      </p>
-      <p style="margin:0 0 12px;">The full itemized list is attached as an Excel spreadsheet (.xlsx), sorted by location, with built-in sort &amp; filter. Each photo has its own column with a clickable link.</p>
-      <p style="margin:16px 0 0;font-size:12px;color:#9ca3af;">Automated inventory report generated by SmarterTracks.</p>
-    </div>`
+  const byLoc = new Map<string, { name: string; count: number }>()
+  for (const tool of tools) {
+    const raw = (locByTool.get(tool.id)?.location || '').trim()
+    if (!raw) continue
+    const key = raw.toLowerCase()
+    const existing = byLoc.get(key)
+    if (existing) existing.count += 1
+    else byLoc.set(key, { name: raw, count: 1 })
+  }
+  const ranked = [...byLoc.values()].sort((a, b) => b.count - a.count || a.name.localeCompare(b.name))
+  const topLocations = ranked.slice(0, 3)
+  const locationCount = ranked.length
+
+  const stats = [
+    { value: formatCount(totalTools), label: 'Tools tracked' },
+    { value: formatCount(locationCount), label: locationCount === 1 ? 'Location' : 'Locations' },
+  ]
+
+  const preheader = `${formatCount(totalTools)} tools across ${formatCount(locationCount)} locations. Full spreadsheet attached.`
+
+  const html = buildSnapshotEmail({
+    preheader,
+    cadence: cadenceLabel(company.company_export_frequency),
+    title: 'Company tool inventory',
+    companyName,
+    displayDate: dates.displayDate,
+    stats,
+    locations: topLocations,
+    extraLocations: Math.max(0, ranked.length - topLocations.length),
+    attachmentHtml: 'The spreadsheet is sorted by location. Each photo is a clickable link, and Excel sort and filter are already turned on.',
+  })
 
   const sent = await sendReport({
     recipients,
-    subject: `Company Tool Inventory — ${companyName} — ${dateLabel}`,
+    subject: `Company Tool Inventory — ${companyName} — ${dates.shortDate}`,
     html,
     filename,
     contentBase64,
